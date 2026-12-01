@@ -18,6 +18,8 @@ Routes are prefixed with /api because Vercel rewrites /api/* to this file
                            (api/cover_sheet.py)
     GET/POST /api/papers/{documents|stamps} -> papers & stamps taken / given
                            back, in the same Google Sheet (api/cover_sheet.py)
+    POST /api/bulletin-scanner -> the Bulletin Scanner, filled (.docx) —
+                           api/bulletin_scanner.py
     POST /api/classify-tariff, /api/classify-products -> HS codes with Gemini
                            or Claude (provider field) — api/tariff_core.py
 
@@ -30,6 +32,7 @@ The Vite dev server proxies /api/* to http://127.0.0.1:8000 automatically.
 import io
 import os
 import re
+import unicodedata
 import urllib.parse
 import zipfile
 from datetime import datetime
@@ -57,6 +60,7 @@ TPL_MISE_AKKON = "MISE A QUAI L - AKKON.docx"  # AKKON variant — adds BL numbe
 TPL_ANNEXE = "ANNEXE.docx"              # rendered once (if products present)
 TPL_MANDAT = "MANDAT MSC.docx"          # rendered once (autorisation aux mandataires)
 TPL_FACTURE = "FACTURE TRANSIT.docx"    # rendered once (facture de transit)
+TPL_BULLETIN = "BULLETIN SCANNER.docx"  # its own button — api/bulletin_scanner.py
 
 # Text font of the BON / the LETTRE: the optional Navire, Gros and Article are
 # measured with it to fit the blank spaces they go in (api/paper_blanks.py).
@@ -984,6 +988,93 @@ def generate(req: GenerateRequest) -> StreamingResponse:
         headers={
             "Content-Disposition": f'attachment; filename="documents_{stamp}.zip"',
         },
+    )
+
+
+# --------------------------------------------------------------------------
+# Bulletin Scanner — its own form and button, one .docx (api/bulletin_scanner.py)
+# --------------------------------------------------------------------------
+
+
+def _bs():
+    try:
+        from api import bulletin_scanner
+    except ImportError:  # loaded outside the package context
+        import sys
+        if str(BASE_DIR) not in sys.path:
+            sys.path.append(str(BASE_DIR))
+        import bulletin_scanner
+    return bulletin_scanner
+
+
+class BulletinScannerIn(BaseModel):
+    declaration_code: str = ""
+    declaration_number: str = ""      # N° (of the declaration)
+    declaration_date: str = ""        # DU, dd/mm/yyyy
+    transit_name: str = ""
+    client_name: str = ""             # P/C
+    containers: List[Container] = Field(default_factory=list)  # N° TC; NMBRE TC is counted
+    marchandises: List[str] = Field(default_factory=list)      # printed "A / B / C"
+    force_uppercase: bool = True
+
+
+def parse_declaration_date(text: str) -> str:
+    """'28/11/2026' or '5/1/2027' -> '28/11/2026' / '05/01/2027'; empty -> ''.
+    A date that does not exist is refused: never a wrong date on the paper."""
+    text = (text or "").strip()
+    if not text:
+        return ""
+    m = re.fullmatch(r"(\d{1,2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{4})", text)
+    if m:
+        day, month, year = (int(g) for g in m.groups())
+        try:
+            datetime(year, month, day)
+            return f"{day:02d}/{month:02d}/{year}"
+        except ValueError:
+            pass
+    raise HTTPException(
+        status_code=400,
+        detail=f'DU "{text}" is not a valid date: type it as dd/mm/yyyy, e.g. 28/11/2026.',
+    )
+
+
+def _ascii_name(text: str, limit: int = 40) -> str:
+    """A file-name part in plain ASCII (a header can't carry accents), '' if none."""
+    text = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode()
+    return re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_")[:limit].strip("_")
+
+
+@app.post("/api/bulletin-scanner")
+def bulletin_scanner(req: BulletinScannerIn) -> StreamingResponse:
+    """The Bulletin Scanner with its eight values written in the dotted
+    blanks. Every value is optional: an empty one leaves its dots, for the pen."""
+    template = TEMPLATE_DIR / TPL_BULLETIN
+    if not template.exists():
+        raise HTTPException(status_code=500, detail=f"Template not found on server: {TPL_BULLETIN}")
+    up = str.upper if req.force_uppercase else (lambda s: s)
+    containers = [c for c in req.containers if c.number.strip()]
+    bs = _bs()
+    values = bs.BulletinValues(
+        code=up(req.declaration_code.strip()),
+        number=up(req.declaration_number.strip()),
+        date=parse_declaration_date(req.declaration_date),
+        # the paper prints "TRANSIT :" — "TRANSIT ALPHA" is written "ALPHA"
+        transit=up(strip_transit_prefix(req.transit_name)),
+        client=up(req.client_name.strip()),
+        nmbre_tc=bs.nmbre_tc([c.size for c in containers]),
+        numbers=[c.number.strip().upper() for c in containers],
+        goods=[up(g.strip()) for g in req.marchandises if g.strip()],
+    )
+    try:
+        data = bs.build_bulletin(template, values)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Bulletin Scanner generation failed: {exc}") from exc
+    name = "_".join(x for x in ("BULLETIN_SCANNER", _ascii_name(values.number),
+                                _ascii_name(values.client)) if x)
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="{name}.docx"'},
     )
 
 

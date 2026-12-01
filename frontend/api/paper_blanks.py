@@ -25,6 +25,12 @@ day and the month are written centered in their two blanks, with exactly as
 much space on each side, so the slashes and the year stay where the template
 prints them. The year is replaced only by another year (all digits have the
 same width: nothing moves).
+
+The BULLETIN SCANNER (api/bulletin_scanner.py) uses the same blanks, with a
+few options the Bon and the Lettre don't use: its values are printed in
+another font and size than the dotted line (bold Times New Roman on an Arial
+paper), a dotted line keeps the dots its value doesn't need even when nothing
+follows them, and a value may push what follows it on its line to the right.
 """
 
 import copy
@@ -42,8 +48,9 @@ UNITS_PER_EM = 2048
 # Advance widths, in font units (2048 per em), of the printable ASCII
 # characters U+0020..U+007E. Read from fonts that have exactly the same
 # metrics as the ones the papers use: Liberation Serif = Times New Roman,
-# Carlito = Calibri. (Times New Roman regular is not needed: everything the
-# Bon prints is bold.)
+# Carlito = Calibri, Liberation Sans = Arial. (Times New Roman regular is not
+# needed: everything the Bon prints is bold, and so are the Bulletin
+# Scanner's values; its dotted lines are Arial regular.)
 _ASCII_WIDTHS: Dict[Tuple[str, bool], Tuple[int, ...]] = {
     ("Times New Roman", True): (
         512, 682, 1137, 1024, 1024, 2048, 1706, 569, 682, 682, 1024, 1167,
@@ -75,12 +82,23 @@ _ASCII_WIDTHS: Dict[Tuple[str, bool], Tuple[int, ...]] = {
         931, 470, 1636, 1076, 1080, 1076, 1076, 714, 801, 686, 1076, 925,
         1464, 887, 927, 809, 644, 943, 644, 1020,
     ),
+    ("Arial", False): (
+        569, 569, 727, 1139, 1139, 1821, 1366, 391, 682, 682, 797, 1196, 569,
+        682, 569, 569, 1139, 1139, 1139, 1139, 1139, 1139, 1139, 1139, 1139,
+        1139, 569, 569, 1196, 1196, 1196, 1139, 2079, 1366, 1366, 1479, 1479,
+        1366, 1251, 1593, 1479, 569, 1024, 1366, 1139, 1706, 1479, 1593, 1366,
+        1593, 1479, 1366, 1251, 1479, 1366, 1933, 1366, 1366, 1251, 569, 569,
+        569, 961, 1139, 682, 1139, 1139, 1024, 1139, 1139, 569, 1139, 1139, 455,
+        455, 1024, 455, 1706, 1139, 1139, 1139, 1139, 682, 1024, 569, 1139,
+        1024, 1479, 1024, 1024, 1024, 684, 532, 684, 1196,
+    ),
 }
 # the few other characters these papers print
 _OTHER_WIDTHS: Dict[Tuple[str, bool], Dict[str, int]] = {
     ("Times New Roman", True): {"°": 819, "’": 682},
     ("Calibri", True): {"°": 701, "’": 528},
     ("Calibri", False): {"°": 694, "’": 511},
+    ("Arial", False): {"°": 819, "’": 455},
 }
 
 _BLANK = " \u00a0._"   # what a blank is made of: spaces, a dotted / underscored line
@@ -108,6 +126,11 @@ class Blank:
     value: str                   # "" = left blank, to be filled by pen
     font: str                    # the paper's text font, e.g. "Times New Roman"
     bold: Optional[bool] = None  # None = like the blank; False = regular weight
+    # --- options of the Bulletin Scanner (the Bon and the Lettre leave them) ---
+    value_font: Optional[str] = None  # the value's font; None = the blank's
+    size: Optional[int] = None        # the value's size, half-points; None = the blank's
+    keep_dots: bool = False  # a blank ending its line keeps what the value doesn't take
+    push: bool = False       # a value wider than its blank may push what follows it
 
 
 @dataclass(frozen=True)
@@ -165,39 +188,43 @@ def _fill(p, blank: Blank, value: str, styles: "RunStyles", text_width: float) -
         end += 1
     bounded = end < len(text)  # something is printed after the blank
 
-    props = {}  # run -> (bold, size in half-points)
+    props = {}  # run -> (font, bold, size in half-points)
     for run, _ in chars:
         if run not in props:
-            props[run] = (styles.bold(run, p), styles.size(run, p))
+            props[run] = (styles.font(run, blank.font), styles.bold(run, p), styles.size(run, p))
 
     def width(i: int) -> float:  # printed width of character i, in points
         run, ch = chars[i]
-        bold, hp = props[run]
-        return _units(ch, blank.font, bold) * hp / (2 * UNITS_PER_EM)
+        return char_width_pt(ch, *props[run])
 
     # the blank's own formatting (the label's when there is no blank at all)
     src = chars[start][0] if end > start else chars[start - 1][0]
-    src_bold, src_hp = props[src]
+    src_font, src_bold, src_hp = props[src]
+    val_font = blank.value_font or blank.font
     val_bold = src_bold if blank.bold is None else blank.bold
-    space = _units(" ", blank.font, src_bold) * src_hp / (2 * UNITS_PER_EM)
-    per_hp = sum(_units(ch, blank.font, val_bold) for ch in value) / (2 * UNITS_PER_EM)
+    space = char_width_pt(" ", src_font, src_bold, src_hp)
+    per_hp = sum(_units(ch, val_font, val_bold) for ch in value) / (2 * UNITS_PER_EM)
 
     # the line without its blank (trailing spaces never push a line over)
     line = _line_width_pt(p, text_width)
     last = len(text.rstrip(" \u00a0"))
     rest = sum(width(i) for i in range(last) if not start <= i < end)
     single_line = 0 < line and rest <= line
+    dots = sum(width(i) for i in range(start, end))  # the blank's own width
     if bounded:
-        room = sum(width(i) for i in range(start, end))
+        room = dots
+        if blank.push and single_line:  # ...or up to the margin, pushing what follows
+            room = max(dots, line - rest)
     else:  # a blank ending the paragraph goes up to the right margin
         room = max(line - (rest if single_line or line <= 0 else rest % line), 0.0)
     # two spaces at least between the value and what follows it on the line
     trail = _GAP_AFTER * space if bounded else 0.0
 
-    hp = src_hp
+    base_hp = blank.size or src_hp
+    hp = base_hp
     if per_hp and space + per_hp * hp + trail > room:  # too wide for its blank: smaller
         fit = math.floor((room - space - trail) / per_hp)
-        hp = max(math.ceil(src_hp * _MIN_SCALE), min(src_hp, fit))
+        hp = max(math.ceil(base_hp * _MIN_SCALE), min(base_hp, fit))
     if per_hp and single_line:  # ...and never so wide that the line breaks in two
         line_fit = math.floor((line - rest - space - trail) / per_hp)
         if hp > line_fit:
@@ -205,25 +232,31 @@ def _fill(p, blank: Blank, value: str, styles: "RunStyles", text_width: float) -
     need = space + per_hp * hp + trail
 
     # take the blank's characters, from its start, as wide as the value needs
-    if bounded:
+    gap = 0  # spaces between the value and what is kept after it
+    if bounded or blank.keep_dots:
+        target = need if bounded else need + _GAP_AFTER * space
         stop, taken = start, 0.0
-        while stop < end and taken < need - 1e-6:
+        while stop < end and taken < target - 1e-6:
             taken += width(stop)
             stop += 1
-        pad = int((taken - need) / space + 1e-6) if taken > need else 0
+        if bounded or stop < end:  # (else the value took the whole blank: nothing after it)
+            pad = int((taken - target) / space + 1e-6) if taken > target else 0
+            gap = _GAP_AFTER + pad
     else:  # a blank at the end of the line is invisible: all of it
-        stop, pad = end, 0
+        stop = end
 
     # --- rewrite the runs ------------------------------------------------
     blank_rpr = _rpr_copy(src, drop_underline=end == start)
     value_rpr = copy.deepcopy(blank_rpr)
     if val_bold != src_bold:
         _set_bold(value_rpr, val_bold, styles.style_bold(p))
+    if blank.value_font:
+        set_font(value_rpr, blank.value_font)
     if hp != src_hp:
         set_size(value_rpr, hp)
     new_runs = [_new_run(blank_rpr, " "), _new_run(value_rpr, value)]
-    if bounded:
-        new_runs.append(_new_run(blank_rpr, " " * (_GAP_AFTER + pad)))
+    if gap:
+        new_runs.append(_new_run(blank_rpr, " " * gap))
     _replace(chars, start, stop, new_runs)
     return True
 
@@ -468,6 +501,17 @@ class RunStyles:
     def bold(self, run, p) -> bool:
         return _on(self._own_or_inherited(run, p, "w:b"))
 
+    @staticmethod
+    def font(run, default: str) -> str:
+        """The font a run names itself, when its widths are known (a value
+        printed in another font than its paper's); else `default`, the
+        paper's font."""
+        el = run.find(f"{qn('w:rPr')}/{qn('w:rFonts')}")
+        if el is None or el.get(qn("w:asciiTheme")) is not None:  # a theme font wins
+            return default
+        name = el.get(qn("w:ascii"))
+        return name if name and any(k[0] == name for k in _ASCII_WIDTHS) else default
+
     def style_bold(self, p) -> bool:
         return _on(self._inherited(p, "w:b"))
 
@@ -518,6 +562,19 @@ def _set_bold(rpr, on: bool, style_bold: bool) -> None:
             if not on:
                 el.set(qn("w:val"), "0")
             _insert_in_order(rpr, el)
+
+
+def set_font(rpr, font: str) -> None:
+    """Print the run in `font`, every script of it, whatever its style or
+    the theme says."""
+    el = rpr.find(qn("w:rFonts"))
+    if el is None:
+        el = OxmlElement("w:rFonts")
+        _insert_in_order(rpr, el)
+    for attr in ("w:asciiTheme", "w:hAnsiTheme", "w:eastAsiaTheme", "w:cstheme"):
+        el.attrib.pop(qn(attr), None)
+    for attr in ("w:ascii", "w:hAnsi", "w:eastAsia", "w:cs"):
+        el.set(qn(attr), font)
 
 
 def set_size(rpr, half_points: int) -> None:

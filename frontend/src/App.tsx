@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { ArabicKeyboard } from "./ArabicKeyboard";
+import BulletinScanner from "./BulletinScanner";
 import { DcpClientBook, rememberDcpClient } from "./DcpClientBook";
 import FolderCover from "./FolderCover";
 import PaperTracker from "./PaperTracker";
@@ -2966,6 +2967,20 @@ function App() {
                 </button>
               </div>
             </div>
+
+            {/* ── Bulletin Scanner (its own form and button: one Word file) ── */}
+            <BulletinScanner
+              source={{
+                transit: form.transit_name,
+                client: form.client_name,
+                containers: form.containers
+                  .filter((c) => c.number.trim())
+                  .map((c) => ({ number: c.number.trim(), size: c.size })),
+                products: form.dcp_produits.map((p) => p.produit),
+                goods: form.marchandise_type,
+              }}
+              forceUppercase={form.force_uppercase}
+            />
 
             {/* ── Folder cover (page glued on the client's folder) ─────── */}
             <FolderCover

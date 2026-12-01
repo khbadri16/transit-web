@@ -72,6 +72,28 @@ with the BL already searched; CMA CGM and HMM open with the BL copied, and the
 "Arrival notice" button (Noatum's notice page): you type its code, then
 "⚡ Fill BL" searches the BL and sends the arrival date back to the list.
 
+Under the Generate documents button, **Bulletin Scanner** (switch it on) fills
+the customs' scanner request, `api/templates/BULLETIN SCANNER.docx` (the
+office's own paper, never modified), with its own button: one Word file,
+never in the ZIP. Eight values: DECLARATION CODE, N° and DU (dd/mm/yyyy — a
+date that does not exist is refused), TRANSIT ("TRANSIT ALPHA" is printed
+"ALPHA"), P/C (the client), the containers — added like in the Containers
+section, number + 20'/40'/45' — from which NMBRE TC is counted
+(`01TC20 / 02TC40`) and N° TC written (the numbers one after another,
+" / " between them, going on to the dotted line under N° TC when they don't
+fit on its line), and MARCHANDISE DECLAREE, typed one product per line
+(Enter adds the next one) and printed one after another, " / " between them,
+on as many lines as they need. Pasting several lines or container numbers
+makes one row each. "Fill from the form above" copies the transit, the client,
+the containers and the goods (the tariff annex's products, else Merchandise
+type). The values are written in the dotted blanks in bold Times New Roman,
+like the paper filled by hand; each takes from its dots just its printed
+width, so the rest of the line stays where it is (one too long is printed
+smaller, never on two lines): `frontend/api/bulletin_scanner.py`, with
+`paper_blanks.py`. An empty field keeps its dots, for the pen, and the lines
+for the customs (N° / DU at the top, Service demandeur, Résultat scanner,
+Quittance) are never touched.
+
 At the end of the Documents page, **Folder cover** prints the A4 page glued on
 the front of a client's folder (French + Arabic titles, black & white
 friendly, sizes adapt to long names, long goods (up to 120 characters, never

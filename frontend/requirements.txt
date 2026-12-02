@@ -12,5 +12,7 @@ upstash-redis>=1.1.0
 # Archive: the database (Postgres, e.g. Neon) and the QR codes of the box labels
 psycopg[binary]>=3.2
 segno>=1.6
-# Local development server only (not used on Vercel):
-uvicorn[standard]==0.35.0
+# Local development server only (not used on Vercel). Plain uvicorn, without
+# [standard]: its extras (uvloop, httptools, watchfiles, PyYAML: ~23 MB) pushed
+# the Vercel function over its 225 MB size limit.
+uvicorn==0.35.0

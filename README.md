@@ -173,7 +173,15 @@ variables:
 | `VISIT_DAY_CODE` | the office access code (asked once per computer) |
 
 A fifth page, **Archive** (`#/archive`), keeps the boxes in which the
-client folders are stored. Every Folder cover saves its folder there (one
+client folders are stored. **It starts on 01/01/2027** (Algerian time — fixed
+in `archive_db.py`, `ARCHIVE_START`): before that day nothing is kept in it
+(covers still write their line in the clients sheet), the page says when it
+starts, and **Delete the test data** (the Folder cover code + typing DELETE)
+deletes the boxes and folders made while testing — their Box cells in the
+sheet are emptied first (nothing is deleted if the sheet can't be reached),
+the clients' lines stay. From that day the button is gone and everything
+below works; "Copy the sheet's lines into the archive" only takes the lines
+added from that day. Every Folder cover saves its folder there (one
 per BL, like the clients sheet: a cover printed again updates its folder,
 and its box stays). **Open a new box**: it takes the next number of the year
 — 1, 2, 3… again from 1 every year (only the very first box of a year may

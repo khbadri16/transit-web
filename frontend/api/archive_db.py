@@ -34,6 +34,12 @@ Tables
 
 Dates are Algerian (UTC+1 all year): the year of a box is the year it was
 opened, in Algeria.
+
+The archive starts on 01/01/2027 (ARCHIVE_START, fixed here on purpose — not
+a setting): before that day nothing is kept in it (covers still write the
+clients sheet), the page says when it starts, and the data of the tests made
+before can be deleted at once (reset_*). From that day everything works, and
+copying the sheet's lines only takes the lines added from that day.
 """
 
 import json
@@ -46,6 +52,8 @@ from decimal import Decimal
 from typing import Dict, Iterable, List, Optional, Tuple
 
 DZ = timezone(timedelta(hours=1))          # Africa/Algiers — no DST
+ARCHIVE_START = datetime(2027, 1, 1, tzinfo=DZ)   # the archive's first day: nothing is kept before it
+START_TEXT = "01/01/2027"
 CURRENCY_SIGN = {"USD": "$", "EUR": "€"}
 MAX_CLIENTS = 12                           # names on one box
 NAME_MAX = 120
@@ -77,6 +85,11 @@ class StoreError(ArchiveError):
 
 class NotFound(ArchiveError):
     status = 404
+
+
+class NotStarted(ArchiveError):
+    """Before ARCHIVE_START: nothing is written in the archive."""
+    status = 409
 
 
 class Conflict(ArchiveError):
@@ -197,6 +210,17 @@ _AR_RE = re.compile("[֐-ࣿﭐ-﷿ﹰ-﻿]")
 
 def now_dz() -> datetime:
     return datetime.now(DZ)
+
+
+def started() -> bool:
+    """The archive's first day has come (Algerian time)."""
+    return now_dz() >= ARCHIVE_START
+
+
+def _require_started() -> None:
+    if not started():
+        raise NotStarted(f"The archive starts on {START_TEXT}: nothing is kept in it before that day.",
+                         {"code": "not_started", "start": START_TEXT})
 
 
 def _space(s, limit: int = 200) -> str:
@@ -324,7 +348,8 @@ def save_cover_folder(printed: Dict) -> str:
     """The folder of a cover just printed (`printed` = folder_cover_pdf.normalize).
     Same BL as a folder already saved -> that folder is updated (its box stays,
     and an empty invoice keeps the one saved). Returns its uid (the Folder ID
-    written in its sheet line)."""
+    written in its sheet line). Before the archive's first day: not saved."""
+    _require_started()
     key = bl_key(printed.get("bl"))
     values = {
         "client": printed["client"],
@@ -457,12 +482,15 @@ def overview() -> Dict:
         "boxes": [box_out(b) for b in boxes],
         "stats": {"folders": stats["folders"], "boxed": stats["boxed"], "unboxed": stats["folders"] - stats["boxed"]},
         "sheet_pending": stats["pending"],
+        "started": started(),
+        "start": START_TEXT,
     }
 
 
 def open_box(clients: List[str], number: Optional[int] = None) -> Dict:
     """A new box for this year: the next number (from 1 every year). The first
     box of a year may take another number (boxes numbered by hand before)."""
+    _require_started()
     names = clean_clients(clients)
     if not names:
         raise ArchiveError("Type the client (or clients) of this box.")
@@ -506,6 +534,7 @@ def box_token_ok(token: str) -> Dict:
 
 
 def set_clients(token: str, clients: List[str]) -> Dict:
+    _require_started()
     names = clean_clients(clients)
     if not names:
         raise ArchiveError("A box needs at least one client name.")
@@ -547,6 +576,7 @@ def put_folders(token: str, ids: List[int], move: bool = False, clients_action: 
     when some are in another box (moved only with move=True) or belong to a
     client not on the box (clients_action "add" = add the names, "keep" =
     keep the names as they are)."""
+    _require_started()
     ids = sorted({int(i) for i in ids or [] if str(i).isdigit()})
     if not ids:
         raise ArchiveError("Choose at least one folder.")
@@ -595,6 +625,7 @@ def put_folders(token: str, ids: List[int], move: bool = False, clients_action: 
 
 
 def take_out(token: str, folder_id: int) -> Dict:
+    _require_started()
     with db() as conn:
         b = _box(conn, token, lock=True)
         if b["status"] != "open":
@@ -611,6 +642,7 @@ def take_out(token: str, folder_id: int) -> Dict:
 
 
 def close_box(token: str) -> Dict:
+    _require_started()
     with db() as conn:
         b = _box(conn, token, lock=True)
         n = _count(conn, b["id"])
@@ -623,6 +655,7 @@ def close_box(token: str) -> Dict:
 
 
 def reopen_box(token: str) -> Dict:
+    _require_started()
     with db() as conn:
         b = _box(conn, token, lock=True)
         conn.execute("UPDATE archive_boxes SET status = 'open', closed_at = NULL, updated_at = now() WHERE id = %s", (b["id"],))
@@ -632,6 +665,7 @@ def reopen_box(token: str) -> Dict:
 def delete_box(token: str) -> Dict:
     """Only an empty box, and only the last one of its year (its number is
     given again to the next box) — a box opened by mistake."""
+    _require_started()
     with db() as conn:
         b = _box(conn, token, lock=True)
         if _count(conn, b["id"]):
@@ -702,7 +736,9 @@ def import_sheet_rows(rows: List[Dict]) -> Dict:
     become folders. A line whose Folder ID is in the archive is already here;
     a line whose BL is already here is linked to it. Returns the Folder IDs to
     write in the sheet (with the old one, when a line had an unknown one)."""
+    _require_started()
     added, linked, skipped, ids = 0, 0, 0, []
+    before_start = 0
     with db() as conn:
         known = {r["uid"] for r in conn.execute("SELECT uid FROM archive_folders").fetchall()}
         for r in rows:
@@ -727,6 +763,9 @@ def import_sheet_rows(rows: List[Dict]) -> Dict:
                 when = datetime.fromisoformat(str(cells[0]).replace("Z", "+00:00"))
             except ValueError:
                 pass
+            if when is None or when.tzinfo is None or when < ARCHIVE_START:
+                before_start += 1                    # a line from before the archive's first day
+                continue
             amount = cells[11] if isinstance(cells[11], (int, float)) and not isinstance(cells[11], bool) else None
             currency = "EUR" if "€" in str(r.get("money") or "") else ("USD" if amount is not None else "")
 
@@ -755,4 +794,37 @@ def import_sheet_rows(rows: List[Dict]) -> Dict:
                 if found:
                     ids.append({"row": r.get("row"), "bl": bl, "id": found["uid"], "old": old})
                     linked += 1
-    return {"added": added, "linked": linked, "skipped": skipped, "ids": ids}
+    return {"added": added, "linked": linked, "skipped": skipped, "before_start": before_start, "ids": ids}
+
+
+# --------------------------------------------------------------------------
+# Before the archive's first day: the data of the tests can be deleted
+# --------------------------------------------------------------------------
+
+
+def _require_before_start() -> None:
+    if started():
+        raise ArchiveError("The archive has started: its boxes and folders can no longer be deleted at once.",
+                           {"code": "started"})
+
+
+def reset_prepare() -> Dict:
+    """Step 1: every folder is taken out of its box, to be copied to the sheet
+    (its Box cell emptied) before step 2 deletes it."""
+    _require_before_start()
+    with db() as conn:
+        conn.execute(
+            "UPDATE archive_folders SET box_id = NULL, boxed_at = NULL, sheet_dirty = true, "
+            "sheet_rev = nextval('archive_sheet_rev'), updated_at = now() WHERE box_id IS NOT NULL"
+        )
+        n = conn.execute("SELECT (SELECT COUNT(*) FROM archive_boxes) AS boxes, (SELECT COUNT(*) FROM archive_folders) AS folders").fetchone()
+    return {"boxes": n["boxes"], "folders": n["folders"]}
+
+
+def reset_delete() -> Dict:
+    """Step 2: every box and every folder is deleted."""
+    _require_before_start()
+    with db() as conn:
+        folders = conn.execute("DELETE FROM archive_folders").rowcount
+        boxes = conn.execute("DELETE FROM archive_boxes").rowcount
+    return {"boxes": boxes, "folders": folders}

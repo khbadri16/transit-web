@@ -2,9 +2,9 @@
  * Clients sheet — one line per client, added by the Folder cover
  * ---------------------------------------------------------------
  * Every cover generated on the site (from any computer) sends its line here.
- * A cover printed again for the same BL updates that line (the "Date added"
- * stays the first one) instead of adding a second line. A cover without a BL
- * can't be matched: each print adds a new line.
+ * A cover printed again for the same BL (the same year) updates that line
+ * (the "Date added" stays the first one) instead of adding a second line. A
+ * cover without a BL can't be matched: each print adds a new line.
  *
  * Version 2 adds two tables, "Documents" and "Stamps": every time someone
  * takes or gives back an important paper (ENDI, Autorisation, ...) or a
@@ -39,7 +39,18 @@
  *     database), the table is first saved as a new tab "Boxes saved <date>".
  * The site needs no change for version 5 (version 4 still works).
  *
- * Updating from version 1, 2, 3 or 4 (the link stays the same, nothing to change in
+ * Version 6: one table per year, from 2027 — "Clients 2027", "Clients 2028",
+ * ... The first cover printed in a new year (Algerian time, sent by the site)
+ * creates that year's table with its titles, as the first tab. A cover only
+ * looks for its line in its own year's table: a folder printed again the
+ * next year gets a new line in the new table, and the older year's line is
+ * never touched again. The table made before (October-December 2026) stays
+ * as it is, named "Clients" or "Clients 2026" (rename it if you like); do not
+ * rename the year tables. A folder's Box is written on its own line,
+ * whichever year's table it is in. There is still one "Boxes" tab, for all
+ * the years.
+ *
+ * Updating from version 1, 2, 3, 4 or 5 (the link stays the same, nothing to change in
  * Vercel): Extensions -> Apps Script, replace all the code with this file,
  * put YOUR word back in SECRET below (the same as before), Save, then
  * Deploy -> Manage deployments -> edit (pencil) -> Version: New version ->
@@ -58,8 +69,8 @@
  *      Google then says the script can see and edit your spreadsheets: Allow
  *      (it is your own script; the code only writes in this sheet).
  *   4. Copy the "Web app" URL (ends with /exec). Opening it in a browser
- *      shows "Clients sheet: ready (version 5)." — after an update, open it
- *      again: it must say version 5.
+ *      shows "Clients sheet: ready (version 6)." — after an update, open it
+ *      again: it must say version 6.
  *   5. In Vercel -> the project -> Settings -> Environment Variables, add:
  *        COVER_SHEET_URL     = the URL from step 4
  *        COVER_SHEET_SECRET  = the same word as SECRET below
@@ -74,7 +85,9 @@
 
 const SECRET = "CHANGE-ME";
 
-const TAB = "Clients";
+const TAB = "Clients"; // the table made before the archive (until 2026)
+const FIRST_YEAR = 2027; // from this year: one table per year, "Clients 2027", ...
+const YEAR_TAB = /^Clients (\d{4})$/;
 const HEADERS = [
   "Date added", "Client", "Appartient à", "Shipping line", "BL",
   "Containers", "Packages", "Weight (kg)", "Goods", "Depot",
@@ -87,7 +100,7 @@ const ID_COL = 14; // column N: the folder's code in the archive (e.g. "3f9c01b2
 /* the amount stays a number (sums work), shown with its currency */
 const MONEY = { USD: '#,##0.00 "$"', EUR: '#,##0.00 "€"' };
 
-const VERSION = 5;
+const VERSION = 6;
 /* Papers and stamps that leave the office: one table each. The site names
    the table ("documents" / "stamps"); no other tab can be written. */
 const TRACKERS = {
@@ -136,7 +149,8 @@ function doPost(e) {
     return reply_({ ok: false, error: "the sheet is busy, try again" });
   }
   try {
-    const sheet = clientsTab_(); // its titles are checked first (version 5)
+    // this year's table (version 6), its titles checked first (version 5)
+    const sheet = clientsTab_(tabName_(yearOf_(body)));
     // B..J — everything except "Date added"
     const values = [
       text_(body.client), text_(body.belongs_to), text_(body.line), text_(body.bl),
@@ -172,7 +186,7 @@ function doPost(e) {
       moved = true; // the line moved between the two reads: look again
     }
     if (moved) {
-      return reply_({ ok: false, v: VERSION, error: "the Clients table was being sorted or changed at that moment: nothing was written, print the cover again" });
+      return reply_({ ok: false, v: VERSION, error: "the " + sheet.getName() + " table was being sorted or changed at that moment: nothing was written, print the cover again" });
     }
     const action = at ? "updated" : "added";
     if (at) {
@@ -192,7 +206,7 @@ function doPost(e) {
         .setValues([[new Date()].concat(values, [invoice, amount, "", id])]);
     }
     SpreadsheetApp.flush();
-    return reply_({ ok: true, v: VERSION, action: action, row: at });
+    return reply_({ ok: true, v: VERSION, action: action, row: at, tab: sheet.getName() });
   } catch (err) {
     return reply_({ ok: false, v: VERSION, error: String(err && err.message || err) });
   } finally {
@@ -263,16 +277,34 @@ function papersTab_(tracker) {
   return sheet;
 }
 
-/** The "Clients" tab, created (with its header row) the first time. */
-function tab_() {
+/** The year of a request: sent by the site (Algerian time), else today in
+ *  the spreadsheet's time zone. */
+function yearOf_(body) {
+  const y = Number(body && body.year);
+  if (Number.isInteger(y) && y >= 2000 && y <= 2999) return y;
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  let sheet = ss.getSheetByName(TAB);
+  return Number(Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "yyyy"));
+}
+
+/** A year's table: "Clients 2027", "Clients 2028", ... Before 2027: the
+ *  table made before the archive ("Clients 2026" if it was renamed so, else
+ *  "Clients"). */
+function tabName_(year) {
+  if (year >= FIRST_YEAR) return TAB + " " + year;
+  return SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TAB + " " + year) ? TAB + " " + year : TAB;
+}
+
+/** A clients table, created (with its header row) the first time — a new
+ *  year's table as the first tab. */
+function tab_(name) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(name);
   if (!sheet) {
     const sheets = ss.getSheets();
     // a brand-new spreadsheet: reuse its empty first tab
     sheet = sheets.length === 1 && sheets[0].getLastRow() === 0
-      ? sheets[0].setName(TAB)
-      : ss.insertSheet(TAB);
+      ? sheets[0].setName(name)
+      : ss.insertSheet(name, 0);
   }
   if (sheet.getLastRow() === 0) {
     sheet.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]).setFontWeight("bold");
@@ -282,17 +314,38 @@ function tab_() {
   return sheet;
 }
 
-/** The "Clients" tab, ready to be written or read: its titles A..N are
+/** A clients table, ready to be written or read: its titles A..N are
  *  checked first (version 5). Throws the reason when they are not in place. */
-function clientsTab_() {
-  const sheet = tab_();
+function clientsTab_(name) {
+  const sheet = tab_(name);
   const wrong = checkTitles_(sheet, HEADERS, 10);
-  if (wrong) {
-    throw new Error("Clients table: column " + wrong.col + " is " +
-      (wrong.got ? 'titled "' + wrong.got + '"' : "without a title") + ' but should be "' + wrong.want +
-      '" (a column was inserted, moved, deleted or renamed by hand). Put the titles back in order; nothing was written.');
-  }
+  if (wrong) throw new Error(titlesError_(name, wrong));
   return sheet;
+}
+
+function titlesError_(name, wrong) {
+  return name + " table: column " + wrong.col + " is " +
+    (wrong.got ? 'titled "' + wrong.got + '"' : "without a title") + ' but should be "' + wrong.want +
+    '" (a column was inserted, moved, deleted or renamed by hand). Put the titles back in order; nothing was written.';
+}
+
+/** Every clients table — the one made before the archive and one per year —
+ *  newest year first, each with its titles checked (version 5). */
+function clientTabs_() {
+  const tabs = [];
+  SpreadsheetApp.getActiveSpreadsheet().getSheets().forEach(function (sheet) {
+    const name = sheet.getName();
+    const m = YEAR_TAB.exec(name);
+    if (name === TAB || m) tabs.push({ sheet: sheet, name: name, year: m ? Number(m[1]) : FIRST_YEAR - 1 });
+  });
+  tabs.sort(function (a, b) {
+    return b.year - a.year;
+  });
+  tabs.forEach(function (t) {
+    const wrong = checkTitles_(t.sheet, HEADERS, 10);
+    if (wrong) throw new Error(titlesError_(t.name, wrong));
+  });
+  return tabs;
 }
 
 /** The titles of a table, checked before the site writes in it: a column
@@ -375,12 +428,12 @@ function archive_(body) {
   }
   try {
     if (body.kind === "clients_list") return reply_({ ok: true, v: VERSION, rows: clientsList_() });
-    if (body.kind === "set_ids") return reply_({ ok: true, v: VERSION, done: setIds_(body.ids) });
-    // archive_sync: both tables are checked before anything is written in either
+    if (body.kind === "set_ids") return reply_({ ok: true, v: VERSION, done: setIds_(body.ids, yearOf_(body)) });
+    // archive_sync: every table is checked before anything is written in any
     const folders = Array.isArray(body.folders) ? body.folders : [];
-    const clients = folders.length ? clientsTab_() : null;
+    const tabs = folders.length ? clientTabs_() : null;
     const boxTab = boxesTab_();
-    const result = clients ? writeFolderBoxes_(clients, folders) : { found: 0, missing: 0 };
+    const result = tabs ? writeAllBoxes_(tabs, folders, yearOf_(body)) : { found: 0, missing: 0 };
     const boxes = writeBoxes_(boxTab, Array.isArray(body.boxes) ? body.boxes : []);
     SpreadsheetApp.flush();
     return reply_({ ok: true, v: VERSION, boxes: boxes.count, saved: boxes.saved, found: result.found, missing: result.missing });
@@ -469,15 +522,52 @@ function saveCopy_(sheet) {
   return name;
 }
 
+/** Version 6: each folder's Box is written on its own line — in the newest
+ *  table that has its Folder ID (an older year's line, left when its cover
+ *  was printed again the next year, is never written again). A folder whose
+ *  Folder ID is nowhere is looked for by its BL in this year's table only. */
+function writeAllBoxes_(tabs, folders, year) {
+  const current = tabName_(year);
+  const where = {};
+  tabs.forEach(function (t) {
+    readLines_(t.sheet).cells.forEach(function (c) {
+      const id = String(c[ID_AT]).trim();
+      if (id && !where[id]) where[id] = t.name; // newest table first: the first one seen wins
+    });
+  });
+  const byTab = {};
+  folders.forEach(function (f) {
+    const id = String(f.id === undefined || f.id === null ? "" : f.id);
+    const name = (id && where[id]) || current;
+    if (!byTab[name]) byTab[name] = [];
+    byTab[name].push(f);
+  });
+  let found = 0;
+  let missing = 0;
+  Object.keys(byTab).forEach(function (name) {
+    const t = tabs.filter(function (x) {
+      return x.name === name;
+    })[0];
+    if (!t) {
+      missing += byTab[name].length; // this year's table does not exist yet
+      return;
+    }
+    const r = writeFolderBoxes_(t.sheet, byTab[name], name === current);
+    found += r.found;
+    missing += r.missing;
+  });
+  return { found: found, missing: missing };
+}
+
 /** The Box cell (M) of each folder sent, found by its Folder ID (N), else by
- *  its BL — then its Folder ID is written too. Version 5: only the cells that
- *  change are written; the lines are read again just before writing and
- *  after, so a sort by hand at that moment is noticed (planned again) instead
- *  of putting a value on another line. */
-function writeFolderBoxes_(sheet, folders) {
+ *  its BL (only when `byBl`) — then its Folder ID is written too. Version 5:
+ *  only the cells that change are written; the lines are read again just
+ *  before writing and after, so a sort by hand at that moment is noticed
+ *  (planned again) instead of putting a value on another line. */
+function writeFolderBoxes_(sheet, folders, byBl) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const before = readLines_(sheet);
-    const plan = planBoxes_(before, folders);
+    const plan = planBoxes_(before, folders, byBl);
     if (!plan.writes.length) return { found: plan.found, missing: plan.missing };
     if (!sameLines_(before, readLines_(sheet))) continue;
     applyWrites_(sheet, plan.writes);
@@ -485,7 +575,7 @@ function writeFolderBoxes_(sheet, folders) {
     if (writesHold_(after, plan.writes)) return { found: plan.found, missing: plan.missing };
     undoStray_(sheet, before, after, plan.writes); // then planned again from the new order
   }
-  throw new Error("the Clients table was being sorted or changed while the site wrote in it: press Copy again in a moment");
+  throw new Error("the " + sheet.getName() + " table was being sorted or changed while the site wrote in it: press Copy again in a moment");
 }
 
 /** A sort by hand during the write itself may have put a value on another
@@ -527,7 +617,7 @@ function undoStray_(sheet, before, after, writes) {
 /** Which cells to write: a folder's Box cell when it is not already right,
  *  and its Folder ID when its line is found by its BL (a line with no
  *  Folder ID yet). */
-function planBoxes_(lines, folders) {
+function planBoxes_(lines, folders, byBlAllowed) {
   const byId = {};
   const byBl = {};
   lines.cells.forEach(function (c, i) {
@@ -544,7 +634,7 @@ function planBoxes_(lines, folders) {
     const id = String(f.id === undefined || f.id === null ? "" : f.id);
     let i = id && Object.prototype.hasOwnProperty.call(byId, id) ? byId[id] : undefined;
     let link = false;
-    if (i === undefined) {
+    if (i === undefined && byBlAllowed !== false) {
       const key = blKey_(f.bl);
       const j = key && Object.prototype.hasOwnProperty.call(byBl, key) ? byBl[key] : undefined;
       if (id && j !== undefined && !String(lines.cells[j][ID_AT]).trim() && !linked[j]) {
@@ -604,34 +694,58 @@ function writesHold_(lines, writes) {
   });
 }
 
-/** Every Clients line: its row, its cells (a date as an exact time) and the
- *  number format of its Amount (it tells $ from €). The titles are checked
- *  first: a moved column would give the site wrong values. */
+/** Every line of the year tables (2027 on — the archive keeps nothing from
+ *  before): its table, row, cells (a date as an exact time) and the number
+ *  format of its Amount (it tells $ from €). The titles are checked first: a
+ *  moved column would give the site wrong values. */
 function clientsList_() {
-  const sheet = clientsTab_();
-  const last = sheet.getLastRow();
-  if (last < 2) return [];
-  const range = sheet.getRange(2, 1, last - 1, HEADERS.length);
-  const values = range.getValues();
-  const formats = range.getNumberFormats();
-  return values.map(function (r, i) {
-    return {
-      row: i + 2,
-      money: String(formats[i][INVOICE_COL] || ""),
-      cells: r.map(function (c) {
-        if (Object.prototype.toString.call(c) === "[object Date]") return c.toISOString();
-        return typeof c === "number" ? c : String(c === null || c === undefined ? "" : c);
-      }),
-    };
+  const out = [];
+  clientTabs_().forEach(function (t) {
+    if (t.year < FIRST_YEAR) return;
+    const last = t.sheet.getLastRow();
+    if (last < 2) return;
+    const range = t.sheet.getRange(2, 1, last - 1, HEADERS.length);
+    const values = range.getValues();
+    const formats = range.getNumberFormats();
+    values.forEach(function (r, i) {
+      out.push({
+        tab: t.name,
+        row: i + 2,
+        money: String(formats[i][INVOICE_COL] || ""),
+        cells: r.map(function (c) {
+          if (Object.prototype.toString.call(c) === "[object Date]") return c.toISOString();
+          return typeof c === "number" ? c : String(c === null || c === undefined ? "" : c);
+        }),
+      });
+    });
   });
+  return out;
 }
 
-/** The Folder ID of the lines the site copied into the archive: only where
- *  the line still has the same BL and no other Folder ID (or a stale one the
- *  site names). Only those cells are written, checked before and after. */
-function setIds_(items) {
-  const sheet = clientsTab_();
+/** The Folder ID of the lines the site copied into the archive, in the
+ *  table each line is in (only clients tables): only where the line still
+ *  has the same BL and no other Folder ID (or a stale one the site names). */
+function setIds_(items, year) {
   if (!Array.isArray(items) || !items.length) return 0;
+  const tabs = clientTabs_();
+  const byTab = {};
+  items.forEach(function (it) {
+    const name = it && it.tab ? String(it.tab) : tabName_(year);
+    if (!byTab[name]) byTab[name] = [];
+    byTab[name].push(it);
+  });
+  let done = 0;
+  Object.keys(byTab).forEach(function (name) {
+    const t = tabs.filter(function (x) {
+      return x.name === name;
+    })[0];
+    if (t) done += setIdsIn_(t.sheet, byTab[name]); // not a clients table: never written
+  });
+  return done;
+}
+
+/** Folder IDs in one table. Only those cells are written, checked before and after. */
+function setIdsIn_(sheet, items) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const before = readLines_(sheet);
     const writes = [];
@@ -653,7 +767,7 @@ function setIds_(items) {
     if (writesHold_(after, writes)) return writes.length;
     undoStray_(sheet, before, after, writes);
   }
-  throw new Error("the Clients table was being sorted or changed while the site wrote in it: try again in a moment");
+  throw new Error("the " + sheet.getName() + " table was being sorted or changed while the site wrote in it: try again in a moment");
 }
 
 /** "2026-12-02T10:00:00+01:00" -> a date for the sheet ; empty -> empty. */

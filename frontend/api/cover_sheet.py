@@ -282,7 +282,7 @@ def papers(table: str, entry: Optional[Dict] = None) -> Dict:
 # --------------------------------------------------------------------------
 
 ARCHIVE_VERSION = 4
-OLD_SCRIPT = "The script in the clients sheet is an old version: replace it with version 4 (steps at the top of cover-sheet/Code.gs)."
+OLD_SCRIPT = "The script in the clients sheet is an old version: replace it with the latest one (steps at the top of cover-sheet/Code.gs)."
 
 
 def _archive_send(payload: Dict) -> Tuple[Optional[Dict], str, str]:
@@ -302,12 +302,15 @@ def _archive_send(payload: Dict) -> Tuple[Optional[Dict], str, str]:
 
 def archive_sync(boxes: List[Dict], folders: List[Dict]) -> Dict:
     """Write the Boxes table again and the Box cell of these folders.
-    Returns {"status", "error", "found", "missing"}."""
+    Returns {"status", "error", "found", "missing", "saved"} — saved: the name
+    of the tab where Code.gs v5 kept the old Boxes table (several boxes left
+    it at once), "" otherwise."""
     answer, status, reason = _archive_send({"kind": "archive_sync", "boxes": boxes, "folders": folders})
-    out = {"status": status, "error": reason, "found": 0, "missing": 0}
+    out = {"status": status, "error": reason, "found": 0, "missing": 0, "saved": ""}
     if answer:
         out["found"] = int(answer.get("found") or 0)
         out["missing"] = int(answer.get("missing") or 0)
+        out["saved"] = str(answer.get("saved") or "")[:100]
     return out
 
 

@@ -201,17 +201,30 @@ The archive is saved in a **Postgres database** (`frontend/api/archive_db.py`;
 label and QR code: `frontend/api/archive_label.py`), and the clients Google
 Sheet keeps a copy, written after each change: the **Box** of each folder
 line ("2027 · Box 12"), its **Folder ID** (links the line to the archive —
-leave it as it is) and a **Boxes** table. It needs `Code.gs` **version 4**;
-"Copy again" (bottom of the Archive page) writes the whole copy again, and
+leave it as it is) and a **Boxes** table. It needs `Code.gs` **version 4**
+or later; **version 5** checks before writing, so a change made by hand in
+the sheet never makes the site write in the wrong place: the column titles
+of Clients (A–N) are checked first (a column inserted, moved, deleted or
+renamed: nothing is written, the page says which column); only the cells
+that change are written, never a whole column, and the lines are read again
+just before and after writing (a sort by hand at that moment is noticed and
+undone); a tab named "Boxes" with other titles is never written; when several
+boxes would leave the Boxes table at once (e.g. a new database), it is first
+kept as a new tab "Boxes saved <date>". "Copy again" (bottom of the Archive
+page) writes the copy again — every box, and the Box of every folder in a box
+(the Box cell of a folder in no box is never emptied by it) — and
 "Copy the sheet's lines into the archive" makes folders of the lines printed
 before the archive existed (once — lines already copied are skipped). Change
-boxes on the site: the sheet is a copy. Setup, once:
+boxes on the site: the sheet is a copy. Nothing the site sends deletes a line
+or a tab, or sorts the sheet. Setup, once:
 
 1. Vercel → the project → **Storage** → **Create Database** → **Neon**
    (Serverless Postgres), free plan, a European region → **Connect** it to
    the project (all environments). It adds `DATABASE_URL`. Redeploy.
 2. Replace the script of the clients sheet with `cover-sheet/Code.gs`
-   (version 4 — steps at the top of the file).
+   (version 5 — steps at the top of the file): **Deploy → Manage
+   deployments → edit (pencil) → Version: New version**, never "New
+   deployment" (that makes a new link the site does not know).
 
 | Variable | What |
 | --- | --- |

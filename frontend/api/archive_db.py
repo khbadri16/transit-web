@@ -650,14 +650,17 @@ def delete_box(token: str) -> Dict:
 
 def sheet_payload(full: bool = False, limit: int = 3000) -> Dict:
     """What the sheet copy needs: every box (the Boxes table is written again)
-    and the Box cell of the folders that changed (full=True: every folder)."""
+    and the Box cell of the folders that changed. full=True ("Copy again"):
+    also every folder in a box — never the others: a folder that is in no box
+    and did not change keeps its Box cell as it is, so a new (empty) database
+    can never wipe the Box column of the sheet."""
     with db() as conn:
         boxes = conn.execute(
             f"""SELECT {BOX_COLS}, COUNT(f.id) AS folders
                 FROM archive_boxes b LEFT JOIN archive_folders f ON f.box_id = b.id
                 GROUP BY b.id ORDER BY b.year, b.number"""
         ).fetchall()
-        where = "TRUE" if full else "f.sheet_dirty"
+        where = "(f.box_id IS NOT NULL OR f.sheet_dirty)" if full else "f.sheet_dirty"
         folders = conn.execute(
             f"""SELECT f.id, f.uid, f.bl, f.sheet_rev, b.year, b.number FROM archive_folders f
                 LEFT JOIN archive_boxes b ON b.id = f.box_id WHERE {where} ORDER BY f.id LIMIT %s""",

@@ -316,7 +316,7 @@ export default function FolderCover({ source }: { source: CoverSource }) {
       if ((sheet === "added" || sheet === "updated") && oldScript && hasInvoice) {
         setError(
           "The cover was made and the clients sheet was updated, but WITHOUT the invoice: the script in the sheet is an old version. " +
-            "Replace it with version 3 (steps at the top of cover-sheet/Code.gs), then print the cover again."
+            "Replace it with the latest version (steps at the top of cover-sheet/Code.gs), then print the cover again."
         );
       } else if (archiveFailed) {
         setError("The cover was made, but the folder could not be saved in the Archive (database not reachable): print the cover again later to add it.");

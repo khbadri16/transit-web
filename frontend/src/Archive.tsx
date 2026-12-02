@@ -446,11 +446,12 @@ export default function Archive({ active, boxToken }: { active: boolean; boxToke
     syncing.current = true;
     setSheet({ status: "syncing", error: "" });
     try {
-      const r = await api<{ status: SheetState["status"]; error: string; missing: number }>("/sheet-sync", codeRef.current, {
+      const r = await api<{ status: SheetState["status"]; error: string; missing: number; saved?: string }>("/sheet-sync", codeRef.current, {
         method: "POST",
         body: JSON.stringify({ full }),
       });
       setSheet({ status: r.status, error: r.error });
+      if (r.saved) flash(`Several boxes left the sheet's Boxes table at once: the old table was kept as the tab “${r.saved}”.`);
       if (full && r.status === "ok") flash(r.missing ? `Sheet copied again (${r.missing} folders have no line in the sheet).` : "Sheet copied again.");
     } catch (err) {
       setSheet({ status: "failed", error: err instanceof Error ? err.message : "Unexpected error." });
@@ -991,7 +992,7 @@ export default function Archive({ active, boxToken }: { active: boolean; boxToke
                 <b>Redeploy</b> the site, then open this page again.
               </li>
             </ol>
-            <p className="mt-3 text-xs text-slate-500">Covers printed from then on are saved in the archive. The clients sheet keeps a copy (update its script to version 4).</p>
+            <p className="mt-3 text-xs text-slate-500">Covers printed from then on are saved in the archive. The clients sheet keeps a copy (update its script to the latest version).</p>
             <button type="button" className="btn-primary mt-4" onClick={() => void loadOverview()} disabled={loading}>
               {loading ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />} Check again
             </button>
@@ -1215,7 +1216,7 @@ function SheetBar({ sheet, onSync, onImport, importing }: { sheet: SheetState; o
       <>
         The script in the clients sheet is an old version: replace it with{" "}
         <a className="underline" href={SCRIPT_LINK} target="_blank" rel="noreferrer">
-          version 4
+          the latest version
         </a>{" "}
         (steps at the top), then press Copy again.
       </>
@@ -1229,7 +1230,7 @@ function SheetBar({ sheet, onSync, onImport, importing }: { sheet: SheetState; o
         {sheet.status === "syncing" ? <Loader2 size={14} className="animate-spin shrink-0" /> : <SheetIcon size={14} className="shrink-0" />}
         <span>{text[sheet.status]}</span>
       </span>
-      <button type="button" className="btn-ghost !py-1 !px-2 !text-xs" onClick={onSync} disabled={sheet.status === "syncing"} title="Write every box and every folder's box in the sheet again">
+      <button type="button" className="btn-ghost !py-1 !px-2 !text-xs" onClick={onSync} disabled={sheet.status === "syncing"} title="Write every box, and the box of every folder in a box, in the sheet again">
         <RefreshCw size={13} /> Copy again
       </button>
       {onImport && (

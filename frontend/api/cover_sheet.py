@@ -1,10 +1,12 @@
 """
 Clients sheet — every folder cover adds one line to a Google Sheet
 ------------------------------------------------------------------
-One table, one line per client, written by the server so a cover made on any
-computer lands in the same sheet. A cover printed again for the same BL
-updates that client's line instead of adding a second one (the sheet side
-does the matching — see cover-sheet/Code.gs at the root of the repository).
+One line per client, written by the server so a cover made on any computer
+lands in the same sheet — from 2027 in one table per year ("Clients 2027",
+...; Code.gs version 6: the cover sends its year). A cover printed again for
+the same BL the same year updates that client's line instead of adding a
+second one (the sheet side does the matching — see cover-sheet/Code.gs at the
+root of the repository); the next year it gets a new line in the new table.
 
 Columns: Date added · Client · Appartient à · Shipping line · BL · Containers
 · Packages · Weight (kg) · Goods · Depot · Invoice N° · Amount. The values are
@@ -300,12 +302,15 @@ def _archive_send(payload: Dict) -> Tuple[Optional[Dict], str, str]:
     return answer, "ok", ""
 
 
-def archive_sync(boxes: List[Dict], folders: List[Dict]) -> Dict:
+def archive_sync(boxes: List[Dict], folders: List[Dict], year: Optional[int] = None) -> Dict:
     """Write the Boxes table again and the Box cell of these folders.
     Returns {"status", "error", "found", "missing", "saved"} — saved: the name
     of the tab where Code.gs v5 kept the old Boxes table (several boxes left
     it at once), "" otherwise."""
-    answer, status, reason = _archive_send({"kind": "archive_sync", "boxes": boxes, "folders": folders})
+    payload = {"kind": "archive_sync", "boxes": boxes, "folders": folders}
+    if year:
+        payload["year"] = year          # Code.gs v6: this year's table (a line without Folder ID is looked for there)
+    answer, status, reason = _archive_send(payload)
     out = {"status": status, "error": reason, "found": 0, "missing": 0, "saved": ""}
     if answer:
         out["found"] = int(answer.get("found") or 0)
@@ -321,9 +326,13 @@ def clients_rows() -> Tuple[str, str, List[Dict]]:
     return status, reason, rows
 
 
-def set_folder_ids(items: List[Dict]) -> Tuple[str, str, int]:
-    """Write the Folder ID of the lines copied into the archive."""
+def set_folder_ids(items: List[Dict], year: Optional[int] = None) -> Tuple[str, str, int]:
+    """Write the Folder ID of the lines copied into the archive (each item
+    names its table: Code.gs v6)."""
     if not items:
         return "ok", "", 0
-    answer, status, reason = _archive_send({"kind": "set_ids", "ids": items})
+    payload = {"kind": "set_ids", "ids": items}
+    if year:
+        payload["year"] = year
+    answer, status, reason = _archive_send(payload)
     return status, reason, int(answer.get("done") or 0) if answer else 0

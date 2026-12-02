@@ -112,13 +112,21 @@ TGHU6123457"): `POST
 /api/folder-cover`, drawn by `frontend/api/folder_cover_pdf.py`. Shipping line
 logos are image files in `frontend/api/logos/` (see the README there).
 
-Every cover also writes the client's line in a **Google Sheet** (one table, one
-line per client: Date added · Client · Appartient à · Shipping line · BL ·
-Containers · Packages · Weight · Goods · Depot · Invoice N° · Amount). The server does it, so covers
+Every cover also writes the client's line in a **Google Sheet** (one line per
+client: Date added · Client · Appartient à · Shipping line · BL ·
+Containers · Packages · Weight · Goods · Depot · Invoice N° · Amount · Box ·
+Folder ID). **From 2027 there is one table per year** — "Clients 2027",
+"Clients 2028", … — created with its titles by the first cover of the year
+(Algerian time), as the first tab; the table from October–December 2026 stays
+as it is, named "Clients" (or "Clients 2026" if you rename it; don't rename
+the year tables). The server does it, so covers
 made on any computer land in the same sheet; a cover printed again for the
-same BL updates that line instead of adding a new one (without a BL nothing
+same BL the same year updates that line instead of adding a new one (without a BL nothing
 can be matched: each print adds a line), and an invoice left empty on that
-second print keeps the one already in the line. The amount stays a number
+second print keeps the one already in the line. Printed again a later year,
+it gets a new line in that year's table — and in the Archive it is a new
+folder of that year: the older year's line and folder are never touched
+again. The amount stays a number
 shown with its currency (12 500,00 $ / 12 500,00 €), so the sheet can add
 amounts up. The two invoice columns need `Code.gs` **version 3** (steps at the
 top of the file; the lines already in the table keep them empty): with an
@@ -210,7 +218,8 @@ label and QR code: `frontend/api/archive_label.py`), and the clients Google
 Sheet keeps a copy, written after each change: the **Box** of each folder
 line ("2027 · Box 12"), its **Folder ID** (links the line to the archive —
 leave it as it is) and a **Boxes** table. It needs `Code.gs` **version 4**
-or later; **version 5** checks before writing, so a change made by hand in
+or later — **version 6** keeps one table per year (above), with all of
+version 5; **version 5** checks before writing, so a change made by hand in
 the sheet never makes the site write in the wrong place: the column titles
 of Clients (A–N) are checked first (a column inserted, moved, deleted or
 renamed: nothing is written, the page says which column); only the cells
@@ -230,7 +239,7 @@ or a tab, or sorts the sheet. Setup, once:
    (Serverless Postgres), free plan, a European region → **Connect** it to
    the project (all environments). It adds `DATABASE_URL`. Redeploy.
 2. Replace the script of the clients sheet with `cover-sheet/Code.gs`
-   (version 5 — steps at the top of the file): **Deploy → Manage
+   (version 6 — steps at the top of the file): **Deploy → Manage
    deployments → edit (pencil) → Version: New version**, never "New
    deployment" (that makes a new link the site does not know).
 

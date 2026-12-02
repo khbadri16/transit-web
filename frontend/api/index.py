@@ -1422,6 +1422,7 @@ def folder_cover(req: FolderCoverIn, request: Request, x_cover_code: str = Heade
     cs = _cs()
     try:
         line = cs.row(data, printed)
+        line["year"] = ad.now_dz().year     # Code.gs v6: this year's table (Algerian time)
         if folder_id:
             line["id"] = folder_id          # Code.gs v4: links the line to the archive folder
         sheet, reason, version = cs.record(line)
@@ -1716,7 +1717,7 @@ def archive_sheet_sync(req: SheetSyncIn, request: Request, x_cover_code: str = H
 
     def run():
         payload = ad.sheet_payload(full=req.full)
-        result = cs.archive_sync(payload["boxes"], payload["folders"])
+        result = cs.archive_sync(payload["boxes"], payload["folders"], ad.now_dz().year)
         if result["status"] == "ok":
             ad.sheet_done(payload["sent"])
         return {**result, "sent": len(payload["folders"])}
@@ -1740,7 +1741,7 @@ def archive_reset(req: ResetIn, request: Request, x_cover_code: str = Header("")
     def run():
         ad.reset_prepare()
         payload = ad.sheet_payload()
-        first = cs.archive_sync(payload["boxes"], payload["folders"])
+        first = cs.archive_sync(payload["boxes"], payload["folders"], ad.now_dz().year)
         if first["status"] == "ok":
             ad.sheet_done(payload["sent"])
         elif first["status"] != "off":
@@ -1749,7 +1750,7 @@ def archive_reset(req: ResetIn, request: Request, x_cover_code: str = Header("")
             })
         deleted = ad.reset_delete()
         payload = ad.sheet_payload()
-        second = cs.archive_sync(payload["boxes"], payload["folders"])
+        second = cs.archive_sync(payload["boxes"], payload["folders"], ad.now_dz().year)
         return {**deleted, "sheet": second["status"], "error": second["error"], "saved": second["saved"]}
 
     return _archive_call(run)
@@ -1767,7 +1768,7 @@ def archive_sheet_import(request: Request, x_cover_code: str = Header("")):
 
     def run():
         result = ad.import_sheet_rows(rows)
-        st, why, done = cs.set_folder_ids(result["ids"])
+        st, why, done = cs.set_folder_ids(result["ids"], ad.now_dz().year)
         return {k: v for k, v in result.items() if k != "ids"} | {"ids_written": done, "sheet": st, "error": why}
 
     return _archive_call(run)

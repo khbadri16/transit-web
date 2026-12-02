@@ -23,9 +23,12 @@ Tables
                      closed, opened_at, closed_at, label_clients (the names on
                      the last label printed), updated_at
     archive_folders  id, uid (random, the "Folder ID" of its sheet line: never
-                     the same twice, even in a new database), added_at (first cover), client, belongs_to, line, bl,
-                     bl_key (unique when not empty: a cover printed again for
-                     the same BL updates its folder), containers, packages,
+                     the same twice, even in a new database), added_at (first cover),
+                     year (Algerian year of its first cover), client, belongs_to, line, bl,
+                     bl_key (with year, unique when not empty: a cover printed
+                     again for the same BL the same year updates its folder; the
+                     next year it is a new folder, and the older one is never
+                     touched again — like its line in the year's sheet table), containers, packages,
                      weight, goods, depot, eta, invoice (no, amount, currency),
                      box_id, sheet_dirty + sheet_rev (its Box cell must be
                      copied to the sheet; sheet_rev changes at every change,
@@ -151,10 +154,15 @@ CREATE TABLE IF NOT EXISTS archive_folders (
     boxed_at         TIMESTAMPTZ,
     sheet_dirty      BOOLEAN NOT NULL DEFAULT false,
     sheet_rev        BIGINT NOT NULL DEFAULT 0,
-    source           TEXT NOT NULL DEFAULT 'cover'
+    source           TEXT NOT NULL DEFAULT 'cover',
+    year             INTEGER
 );
 CREATE SEQUENCE IF NOT EXISTS archive_sheet_rev;
-CREATE UNIQUE INDEX IF NOT EXISTS archive_folders_bl ON archive_folders (bl_key) WHERE bl_key <> '';
+-- a folder is one BL in one year (tables made before: year added and filled once)
+ALTER TABLE archive_folders ADD COLUMN IF NOT EXISTS year INTEGER;
+UPDATE archive_folders SET year = EXTRACT(YEAR FROM added_at AT TIME ZONE 'Africa/Algiers')::int WHERE year IS NULL;
+DROP INDEX IF EXISTS archive_folders_bl;
+CREATE UNIQUE INDEX IF NOT EXISTS archive_folders_bl_year ON archive_folders (bl_key, year) WHERE bl_key <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS archive_folders_uid ON archive_folders (uid);
 CREATE INDEX IF NOT EXISTS archive_folders_box ON archive_folders (box_id);
 CREATE INDEX IF NOT EXISTS archive_folders_client ON archive_folders (client_key);
@@ -346,9 +354,11 @@ def _containers_text(groups: List[Tuple[str, List[str]]]) -> str:
 
 def save_cover_folder(printed: Dict) -> str:
     """The folder of a cover just printed (`printed` = folder_cover_pdf.normalize).
-    Same BL as a folder already saved -> that folder is updated (its box stays,
-    and an empty invoice keeps the one saved). Returns its uid (the Folder ID
-    written in its sheet line). Before the archive's first day: not saved."""
+    Same BL as a folder already saved this year -> that folder is updated (its
+    box stays, and an empty invoice keeps the one saved); a folder of an
+    earlier year with that BL is never touched: this year's is a new one.
+    Returns its uid (the Folder ID written in its sheet line). Before the
+    archive's first day: not saved."""
     _require_started()
     key = bl_key(printed.get("bl"))
     values = {
@@ -367,6 +377,7 @@ def save_cover_folder(printed: Dict) -> str:
         "invoice_no": printed.get("invoice_no", ""),
         "invoice_amount": printed.get("invoice_value"),
         "invoice_currency": printed.get("invoice_currency", "") or "",
+        "year": now_dz().year,
     }
     cols = list(values)
     insert = f"INSERT INTO archive_folders ({', '.join(cols)}) VALUES ({', '.join('%(' + c + ')s' for c in cols)})"
@@ -375,7 +386,7 @@ def save_cover_folder(printed: Dict) -> str:
             return conn.execute(insert + " RETURNING uid", values).fetchone()["uid"]
         row = conn.execute(
             insert + """
-            ON CONFLICT (bl_key) WHERE bl_key <> '' DO UPDATE SET
+            ON CONFLICT (bl_key, year) WHERE bl_key <> '' DO UPDATE SET
                 client = EXCLUDED.client, client_key = EXCLUDED.client_key,
                 belongs_to = EXCLUDED.belongs_to, line = EXCLUDED.line, bl = EXCLUDED.bl,
                 containers = EXCLUDED.containers, packages = EXCLUDED.packages,
@@ -732,10 +743,12 @@ def sheet_done(sent: List[Tuple[int, int]]) -> None:
 
 
 def import_sheet_rows(rows: List[Dict]) -> Dict:
-    """The lines already in the clients sheet (before the archive existed)
-    become folders. A line whose Folder ID is in the archive is already here;
-    a line whose BL is already here is linked to it. Returns the Folder IDs to
-    write in the sheet (with the old one, when a line had an unknown one)."""
+    """The lines of the sheet's year tables (from 2027) that are not in the
+    archive yet become folders — of the year of their "Date added". A line
+    whose Folder ID is in the archive is already here; a line whose BL is
+    already here that same year is linked to it. Returns the Folder IDs to
+    write in the sheet, each with its table (and the old ID, when a line had
+    an unknown one)."""
     _require_started()
     added, linked, skipped, ids = 0, 0, 0, []
     before_start = 0
@@ -751,13 +764,6 @@ def import_sheet_rows(rows: List[Dict]) -> Dict:
             bl = re.sub(r"\s+", "", str(cells[4] or "")).upper()[:40]
             if not client and not bl:
                 continue                             # an empty line
-            key = bl_key(bl)
-            if key:
-                found = conn.execute("SELECT uid FROM archive_folders WHERE bl_key = %s", (key,)).fetchone()
-                if found:
-                    ids.append({"row": r.get("row"), "bl": bl, "id": found["uid"], "old": old})
-                    linked += 1
-                    continue
             when = None
             try:
                 when = datetime.fromisoformat(str(cells[0]).replace("Z", "+00:00"))
@@ -766,6 +772,15 @@ def import_sheet_rows(rows: List[Dict]) -> Dict:
             if when is None or when.tzinfo is None or when < ARCHIVE_START:
                 before_start += 1                    # a line from before the archive's first day
                 continue
+            year = when.astimezone(DZ).year
+            key = bl_key(bl)
+            mark = {"tab": r.get("tab"), "row": r.get("row"), "bl": bl, "old": old}
+            if key:
+                found = conn.execute("SELECT uid FROM archive_folders WHERE bl_key = %s AND year = %s", (key, year)).fetchone()
+                if found:
+                    ids.append({**mark, "id": found["uid"]})
+                    linked += 1
+                    continue
             amount = cells[11] if isinstance(cells[11], (int, float)) and not isinstance(cells[11], bool) else None
             currency = "EUR" if "€" in str(r.get("money") or "") else ("USD" if amount is not None else "")
 
@@ -776,23 +791,23 @@ def import_sheet_rows(rows: List[Dict]) -> Dict:
                 return _space(v, 40)
 
             row = conn.execute(
-                """INSERT INTO archive_folders (added_at, client, client_key, belongs_to, line, bl, bl_key, containers,
+                """INSERT INTO archive_folders (added_at, year, client, client_key, belongs_to, line, bl, bl_key, containers,
                        packages, weight, goods, depot, invoice_no, invoice_amount, invoice_currency, source)
-                   VALUES (COALESCE(%s, now()), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'sheet')
-                   ON CONFLICT (bl_key) WHERE bl_key <> '' DO NOTHING RETURNING uid""",
-                (when, client, name_key(client), _space(cells[2], 60), _space(cells[3], 40), bl, key,
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'sheet')
+                   ON CONFLICT (bl_key, year) WHERE bl_key <> '' DO NOTHING RETURNING uid""",
+                (when, year, client, name_key(client), _space(cells[2], 60), _space(cells[3], 40), bl, key,
                  str(cells[5] or "").strip()[:2000], num(cells[6]), num(cells[7]), _space(cells[8], 200),
                  _space(cells[9], 40), _space(cells[10], 40),
                  Decimal(str(amount)).quantize(Decimal("0.01")) if amount is not None else None, currency),
             ).fetchone()
             if row:
-                ids.append({"row": r.get("row"), "bl": bl, "id": row["uid"], "old": old})
+                ids.append({**mark, "id": row["uid"]})
                 known.add(row["uid"])
                 added += 1
-            elif key:                                # the same BL twice in the sheet
-                found = conn.execute("SELECT uid FROM archive_folders WHERE bl_key = %s", (key,)).fetchone()
+            elif key:                                # the same BL twice in that year's table
+                found = conn.execute("SELECT uid FROM archive_folders WHERE bl_key = %s AND year = %s", (key, year)).fetchone()
                 if found:
-                    ids.append({"row": r.get("row"), "bl": bl, "id": found["uid"], "old": old})
+                    ids.append({**mark, "id": found["uid"]})
                     linked += 1
     return {"added": added, "linked": linked, "skipped": skipped, "before_start": before_start, "ids": ids}
 

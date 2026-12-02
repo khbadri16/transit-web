@@ -1405,10 +1405,13 @@ def folder_cover(req: FolderCoverIn, request: Request, x_cover_code: str = Heade
     name = fc.slug(req.client)[:40] or "dossier"
     data = req.model_dump()
     printed = fc.normalize(data)
-    # the folder in the Archive (database, DATABASE_URL) — never blocks the cover
+    # the folder in the Archive (database, DATABASE_URL) — never blocks the cover;
+    # nothing is kept in it before its first day (01/01/2027)
     folder_id, archive = None, "off"
     ad = _ar()
-    if ad.configured():
+    if ad.configured() and not ad.started():
+        archive = "not_started"
+    elif ad.configured():
         try:
             folder_id = ad.save_cover_folder(printed)
             archive = "saved"
@@ -1584,6 +1587,10 @@ class SheetSyncIn(BaseModel):
     full: bool = False               # every folder's Box cell, not only the changed ones
 
 
+class ResetIn(BaseModel):
+    confirm: str = ""                # the word DELETE, typed on the page
+
+
 @app.get("/api/archive/overview")
 def archive_overview(request: Request, x_cover_code: str = Header("")):
     _check_cover_code(x_cover_code, request)
@@ -1626,7 +1633,8 @@ def archive_box(token: str, request: Request, x_cover_code: str = Header("")):
         if result.status_code == 404:
             _box_guard(request, failed=True)
         return result
-    return {**result, "can_edit": can_edit, "code": code, "link": _box_link(request, result["box"]["token"])}
+    return {**result, "can_edit": can_edit, "code": code, "started": _ar().started(),
+            "link": _box_link(request, result["box"]["token"])}
 
 
 @app.get("/api/archive/box/{token}/qr.svg")
@@ -1712,6 +1720,37 @@ def archive_sheet_sync(req: SheetSyncIn, request: Request, x_cover_code: str = H
         if result["status"] == "ok":
             ad.sheet_done(payload["sent"])
         return {**result, "sent": len(payload["folders"])}
+
+    return _archive_call(run)
+
+
+@app.post("/api/archive/reset")
+def archive_reset(req: ResetIn, request: Request, x_cover_code: str = Header("")):
+    """Before the archive's first day only (01/01/2027): delete the data of the
+    tests. First every folder leaves its box and that is copied to the sheet
+    (its Box cell emptied) — if the sheet can't be updated, nothing is
+    deleted; then every box and folder is deleted, and the sheet's Boxes table
+    is written again (Code.gs v5 keeps the old one as a tab when several boxes
+    leave it). The clients' lines of the sheet stay as they are."""
+    _check_cover_code(x_cover_code, request)
+    if (req.confirm or "").strip().upper() != "DELETE":
+        return JSONResponse(status_code=400, content={"detail": "Type DELETE to confirm."})
+    ad, cs = _ar(), _cs()
+
+    def run():
+        ad.reset_prepare()
+        payload = ad.sheet_payload()
+        first = cs.archive_sync(payload["boxes"], payload["folders"])
+        if first["status"] == "ok":
+            ad.sheet_done(payload["sent"])
+        elif first["status"] != "off":
+            return JSONResponse(status_code=503, content={
+                "detail": f"The clients sheet could not be updated ({first['error']}): nothing was deleted. Try again in a moment.",
+            })
+        deleted = ad.reset_delete()
+        payload = ad.sheet_payload()
+        second = cs.archive_sync(payload["boxes"], payload["folders"])
+        return {**deleted, "sheet": second["status"], "error": second["error"], "saved": second["saved"]}
 
     return _archive_call(run)
 

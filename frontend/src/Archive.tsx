@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import {
   AlertTriangle,
   Archive as ArchiveIcon,
+  CalendarClock,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -83,9 +84,11 @@ type Overview = {
   boxes: BoxT[];
   stats: { folders: number; boxed: number; unboxed: number };
   sheet_pending: number;
+  started: boolean; // the archive's first day (01/01/2027) has come
+  start: string; // "01/01/2027"
 };
 
-type BoxDetail = { box: BoxT; folders: FolderT[]; can_edit: boolean; code: "none" | "ok" | "wrong" | "error"; link: string };
+type BoxDetail = { box: BoxT; folders: FolderT[]; can_edit: boolean; code: "none" | "ok" | "wrong" | "error"; link: string; started: boolean };
 
 type SheetState = { status: "idle" | "syncing" | "ok" | "off" | "old" | "failed"; error: string };
 
@@ -370,7 +373,7 @@ export default function Archive({ active, boxToken }: { active: boolean; boxToke
   const [detailLoading, setDetailLoading] = useState(false);
   const [busy, setBusy] = useState("");
 
-  const [dialog, setDialog] = useState<"" | "open" | "pick" | "close" | "clients" | "delete" | "unlock">("");
+  const [dialog, setDialog] = useState<"" | "open" | "pick" | "close" | "clients" | "delete" | "unlock" | "reset">("");
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [sheet, setSheet] = useState<SheetState>({ status: "idle", error: "" });
   const [toast, setToast] = useState<Toast | null>(null);
@@ -446,11 +449,12 @@ export default function Archive({ active, boxToken }: { active: boolean; boxToke
     syncing.current = true;
     setSheet({ status: "syncing", error: "" });
     try {
-      const r = await api<{ status: SheetState["status"]; error: string; missing: number }>("/sheet-sync", codeRef.current, {
+      const r = await api<{ status: SheetState["status"]; error: string; missing: number; saved?: string }>("/sheet-sync", codeRef.current, {
         method: "POST",
         body: JSON.stringify({ full }),
       });
       setSheet({ status: r.status, error: r.error });
+      if (r.saved) flash(`Several boxes left the sheet's Boxes table at once: the old table was kept as the tab “${r.saved}”.`);
       if (full && r.status === "ok") flash(r.missing ? `Sheet copied again (${r.missing} folders have no line in the sheet).` : "Sheet copied again.");
     } catch (err) {
       setSheet({ status: "failed", error: err instanceof Error ? err.message : "Unexpected error." });
@@ -707,12 +711,18 @@ export default function Archive({ active, boxToken }: { active: boolean; boxToke
   if (boxToken) {
     const d = detail && detail.box.token === boxToken ? detail : null;
     const b = d?.box;
-    const edit = !!(d?.can_edit && code);
+    // a test box from before the archive's first day can be seen, not changed
+    const edit = !!(d?.can_edit && code && d.started);
     return (
       <div className="app-shell h-full overflow-y-auto">
         {toastEl}
         <div className="max-w-6xl mx-auto px-4 sm:px-8 py-5 sm:py-8 pb-24">
-          {edit ? (
+          {d && d.can_edit && code && !d.started && (
+            <p className="mb-3 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3.5 py-2.5 text-[13px] text-amber-100">
+              A test box: the archive starts on 01/01/2027. Delete the test data from the Archive page.
+            </p>
+          )}
+          {d?.can_edit && code ? (
             <button type="button" className="btn-ghost mb-3 !px-2" onClick={goList}>
               <ChevronLeft size={16} /> All boxes
             </button>
@@ -991,12 +1001,67 @@ export default function Archive({ active, boxToken }: { active: boolean; boxToke
                 <b>Redeploy</b> the site, then open this page again.
               </li>
             </ol>
-            <p className="mt-3 text-xs text-slate-500">Covers printed from then on are saved in the archive. The clients sheet keeps a copy (update its script to version 4).</p>
+            <p className="mt-3 text-xs text-slate-500">Covers printed from then on are saved in the archive. The clients sheet keeps a copy (update its script to the latest version).</p>
             <button type="button" className="btn-primary mt-4" onClick={() => void loadOverview()} disabled={loading}>
               {loading ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />} Check again
             </button>
           </section>
         </div>
+      </div>
+    );
+  }
+
+  if (overview && !overview.started) {
+    const testBoxes = overview.boxes.length;
+    const testFolders = overview.stats.folders;
+    return (
+      <div className="app-shell h-full overflow-y-auto">
+        {toastEl}
+        <div className="max-w-3xl mx-auto px-4 sm:px-8 py-5 sm:py-8">
+          {header}
+          <section className="card">
+            <h2 className="section-title flex items-center gap-2">
+              <CalendarClock size={18} className="text-indigo-300" /> The archive starts on {overview.start}
+            </h2>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              From that day, every folder cover printed is saved here, and boxes can be opened: Box 1, 2, 3… of 2027.
+            </p>
+            <p className="mt-2 text-sm text-slate-400 leading-relaxed">
+              Until then nothing is kept in the archive. Covers still write their line in the clients sheet, as always.
+            </p>
+            {testBoxes + testFolders > 0 ? (
+              <div className="mt-5 rounded-xl border border-rose-400/30 bg-rose-500/[0.07] p-4">
+                <p className="text-sm font-semibold text-rose-100">
+                  Test data in the archive: {testBoxes} {testBoxes === 1 ? "box" : "boxes"}, {testFolders} {testFolders === 1 ? "folder" : "folders"}
+                </p>
+                <p className="mt-1 text-xs text-slate-400">Delete it so the archive starts empty on {overview.start}.</p>
+                <button type="button" className="btn-secondary mt-3 !border-rose-400/50 !text-rose-100" onClick={() => setDialog("reset")}>
+                  <Trash2 size={16} className="me-1" /> Delete the test data
+                </button>
+              </div>
+            ) : (
+              <p className="mt-5 flex items-center gap-2 text-sm text-emerald-300">
+                <CheckCircle2 size={16} /> The archive is empty, ready for {overview.start}.
+              </p>
+            )}
+          </section>
+        </div>
+        {dialog === "reset" && (
+          <ResetDialog
+            overview={overview}
+            code={code}
+            onClose={() => setDialog("")}
+            onDone={(r) => {
+              setDialog("");
+              const parts = [`Test data deleted: ${r.boxes} ${r.boxes === 1 ? "box" : "boxes"}, ${r.folders} ${r.folders === 1 ? "folder" : "folders"}.`];
+              if (r.saved) parts.push(`The sheet kept the old Boxes table as the tab “${r.saved}” (you can delete that tab).`);
+              if (r.sheet === "failed" || r.sheet === "old") parts.push(`The sheet's Boxes table was not updated yet (${r.error}).`);
+              flash(parts.join(" "), r.sheet === "failed" || r.sheet === "old" ? "error" : "success");
+              void loadOverview();
+            }}
+            onError={fail}
+          />
+        )}
       </div>
     );
   }
@@ -1011,11 +1076,12 @@ export default function Archive({ active, boxToken }: { active: boolean; boxToke
   async function importSheet() {
     setBusy("import");
     try {
-      const r = await api<{ added: number; linked: number; skipped: number; sheet: string; error: string }>("/sheet-import", codeRef.current, { method: "POST" });
+      const r = await api<{ added: number; linked: number; skipped: number; before_start: number; sheet: string; error: string }>("/sheet-import", codeRef.current, { method: "POST" });
+      const old = r.before_start ? ` (${r.before_start} ${r.before_start === 1 ? "line" : "lines"} from before ${overview?.start || "the start"} not copied)` : "";
       flash(
         r.added || r.linked
-          ? `${r.added} ${r.added === 1 ? "line" : "lines"} of the sheet copied into the archive${r.linked ? `, ${r.linked} linked` : ""}.`
-          : "Every line of the sheet is already in the archive."
+          ? `${r.added} ${r.added === 1 ? "line" : "lines"} of the sheet copied into the archive${r.linked ? `, ${r.linked} linked` : ""}${old}.`
+          : `Every line of the sheet is already in the archive${old}.`
       );
       await loadOverview();
       setSuggestions([]);
@@ -1215,7 +1281,7 @@ function SheetBar({ sheet, onSync, onImport, importing }: { sheet: SheetState; o
       <>
         The script in the clients sheet is an old version: replace it with{" "}
         <a className="underline" href={SCRIPT_LINK} target="_blank" rel="noreferrer">
-          version 4
+          the latest version
         </a>{" "}
         (steps at the top), then press Copy again.
       </>
@@ -1229,7 +1295,7 @@ function SheetBar({ sheet, onSync, onImport, importing }: { sheet: SheetState; o
         {sheet.status === "syncing" ? <Loader2 size={14} className="animate-spin shrink-0" /> : <SheetIcon size={14} className="shrink-0" />}
         <span>{text[sheet.status]}</span>
       </span>
-      <button type="button" className="btn-ghost !py-1 !px-2 !text-xs" onClick={onSync} disabled={sheet.status === "syncing"} title="Write every box and every folder's box in the sheet again">
+      <button type="button" className="btn-ghost !py-1 !px-2 !text-xs" onClick={onSync} disabled={sheet.status === "syncing"} title="Write every box, and the box of every folder in a box, in the sheet again">
         <RefreshCw size={13} /> Copy again
       </button>
       {onImport && (
@@ -1324,6 +1390,68 @@ function OpenBoxDialog({
         {error && (
           <p className="mt-3 text-sm text-rose-300 flex items-center gap-1.5">
             <AlertTriangle size={14} className="shrink-0" /> {error}
+          </p>
+        )}
+      </div>
+    </Sheet>
+  );
+}
+
+function ResetDialog({
+  overview,
+  code,
+  onClose,
+  onDone,
+  onError,
+}: {
+  overview: Overview;
+  code: string;
+  onClose: () => void;
+  onDone: (r: { boxes: number; folders: number; sheet: string; error: string; saved: string }) => void;
+  onError: (err: unknown) => void;
+}) {
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const ready = typed.trim().toUpperCase() === "DELETE";
+  const go = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      onDone(await api<{ boxes: number; folders: number; sheet: string; error: string; saved: string }>("/reset", code, {
+        method: "POST",
+        body: JSON.stringify({ confirm: typed }),
+      }));
+    } catch (err) {
+      if (err instanceof ApiError && [400, 409, 503].includes(err.status)) setError(err.message);
+      else onError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Sheet
+      title="Delete the test data?"
+      onClose={onClose}
+      footer={
+        <button type="button" className="btn-primary w-full justify-center !py-3 !bg-none !bg-rose-600" onClick={() => void go()} disabled={!ready || busy}>
+          {busy ? <Loader2 size={18} className="animate-spin" /> : <Trash2 size={18} />} Delete the test data
+        </button>
+      }
+    >
+      <div className="px-4 sm:px-5 py-4 text-sm text-slate-300 space-y-3 leading-relaxed">
+        <p>
+          Every box ({overview.boxes.length}) and every folder ({overview.stats.folders}) of the archive is deleted, so it starts empty on {overview.start}.
+        </p>
+        <p>In the clients sheet, the Box cells of these folders are emptied, and the Boxes table too. The clients&apos; lines stay as they are.</p>
+        <p className="text-rose-200 font-semibold">This cannot be undone.</p>
+        <label className="flex flex-col gap-1.5">
+          <span className="text-sm font-medium text-slate-300">Type DELETE to confirm</span>
+          <input className="input !w-48 uppercase" value={typed} onChange={(e) => setTyped(e.target.value)} autoCapitalize="characters" autoComplete="off" placeholder="DELETE" />
+        </label>
+        {error && (
+          <p className="text-sm text-rose-300 flex items-start gap-1.5">
+            <AlertTriangle size={14} className="shrink-0 mt-0.5" /> {error}
           </p>
         )}
       </div>

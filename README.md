@@ -173,7 +173,15 @@ variables:
 | `VISIT_DAY_CODE` | the office access code (asked once per computer) |
 
 A fifth page, **Archive** (`#/archive`), keeps the boxes in which the
-client folders are stored. Every Folder cover saves its folder there (one
+client folders are stored. **It starts on 01/01/2027** (Algerian time — fixed
+in `archive_db.py`, `ARCHIVE_START`): before that day nothing is kept in it
+(covers still write their line in the clients sheet), the page says when it
+starts, and **Delete the test data** (the Folder cover code + typing DELETE)
+deletes the boxes and folders made while testing — their Box cells in the
+sheet are emptied first (nothing is deleted if the sheet can't be reached),
+the clients' lines stay. From that day the button is gone and everything
+below works; "Copy the sheet's lines into the archive" only takes the lines
+added from that day. Every Folder cover saves its folder there (one
 per BL, like the clients sheet: a cover printed again updates its folder,
 and its box stays). **Open a new box**: it takes the next number of the year
 — 1, 2, 3… again from 1 every year (only the very first box of a year may
@@ -201,17 +209,30 @@ The archive is saved in a **Postgres database** (`frontend/api/archive_db.py`;
 label and QR code: `frontend/api/archive_label.py`), and the clients Google
 Sheet keeps a copy, written after each change: the **Box** of each folder
 line ("2027 · Box 12"), its **Folder ID** (links the line to the archive —
-leave it as it is) and a **Boxes** table. It needs `Code.gs` **version 4**;
-"Copy again" (bottom of the Archive page) writes the whole copy again, and
+leave it as it is) and a **Boxes** table. It needs `Code.gs` **version 4**
+or later; **version 5** checks before writing, so a change made by hand in
+the sheet never makes the site write in the wrong place: the column titles
+of Clients (A–N) are checked first (a column inserted, moved, deleted or
+renamed: nothing is written, the page says which column); only the cells
+that change are written, never a whole column, and the lines are read again
+just before and after writing (a sort by hand at that moment is noticed and
+undone); a tab named "Boxes" with other titles is never written; when several
+boxes would leave the Boxes table at once (e.g. a new database), it is first
+kept as a new tab "Boxes saved <date>". "Copy again" (bottom of the Archive
+page) writes the copy again — every box, and the Box of every folder in a box
+(the Box cell of a folder in no box is never emptied by it) — and
 "Copy the sheet's lines into the archive" makes folders of the lines printed
 before the archive existed (once — lines already copied are skipped). Change
-boxes on the site: the sheet is a copy. Setup, once:
+boxes on the site: the sheet is a copy. Nothing the site sends deletes a line
+or a tab, or sorts the sheet. Setup, once:
 
 1. Vercel → the project → **Storage** → **Create Database** → **Neon**
    (Serverless Postgres), free plan, a European region → **Connect** it to
    the project (all environments). It adds `DATABASE_URL`. Redeploy.
 2. Replace the script of the clients sheet with `cover-sheet/Code.gs`
-   (version 4 — steps at the top of the file).
+   (version 5 — steps at the top of the file): **Deploy → Manage
+   deployments → edit (pencil) → Version: New version**, never "New
+   deployment" (that makes a new link the site does not know).
 
 | Variable | What |
 | --- | --- |

@@ -25,7 +25,21 @@
  * written again after every change on the site. These are copies: change
  * boxes on the site, not here.
  *
- * Updating from version 1, 2 or 3 (the link stays the same, nothing to change in
+ * Version 5 checks before writing, so a change made by hand in the sheet can
+ * never make the site write in the wrong place:
+ *   - the column titles of "Clients" (A to N) are checked before every write
+ *     (and before the site reads the lines): if a column was inserted, moved,
+ *     deleted or renamed, nothing is written and the site shows which column;
+ *   - only the cells that change are written (a folder's Box cell, a Folder
+ *     ID), never a whole column; the lines are read again just before writing
+ *     and after, so a sort by hand at that moment is noticed instead of
+ *     putting a value on another line;
+ *   - a tab named "Boxes" with other titles is never written (rename it);
+ *     when several boxes would leave the Boxes table at once (e.g. a new
+ *     database), the table is first saved as a new tab "Boxes saved <date>".
+ * The site needs no change for version 5 (version 4 still works).
+ *
+ * Updating from version 1, 2, 3 or 4 (the link stays the same, nothing to change in
  * Vercel): Extensions -> Apps Script, replace all the code with this file,
  * put YOUR word back in SECRET below (the same as before), Save, then
  * Deploy -> Manage deployments -> edit (pencil) -> Version: New version ->
@@ -44,8 +58,8 @@
  *      Google then says the script can see and edit your spreadsheets: Allow
  *      (it is your own script; the code only writes in this sheet).
  *   4. Copy the "Web app" URL (ends with /exec). Opening it in a browser
- *      shows "Clients sheet: ready (version 4)." — after an update, open it
- *      again: it must say version 4.
+ *      shows "Clients sheet: ready (version 5)." — after an update, open it
+ *      again: it must say version 5.
  *   5. In Vercel -> the project -> Settings -> Environment Variables, add:
  *        COVER_SHEET_URL     = the URL from step 4
  *        COVER_SHEET_SECRET  = the same word as SECRET below
@@ -73,7 +87,7 @@ const ID_COL = 14; // column N: the folder's code in the archive (e.g. "3f9c01b2
 /* the amount stays a number (sums work), shown with its currency */
 const MONEY = { USD: '#,##0.00 "$"', EUR: '#,##0.00 "€"' };
 
-const VERSION = 4;
+const VERSION = 5;
 /* Papers and stamps that leave the office: one table each. The site names
    the table ("documents" / "stamps"); no other tab can be written. */
 const TRACKERS = {
@@ -83,6 +97,9 @@ const TRACKERS = {
 
 /* The Archive copy (version 4): the site sends every box, and the folders
    whose box changed. */
+const E_TO_N = ID_COL - BL_COL + 1; // a line read from E (BL) to N (Folder ID)
+const BOX_AT = BOX_COL - BL_COL; // M in that read
+const ID_AT = ID_COL - BL_COL; // N in that read
 const BOXES = { tab: "Boxes", headers: ["Year", "N°", "Clients", "Status", "Folders", "Opened", "Closed"] };
 const ARCHIVE_KINDS = { archive_sync: true, clients_list: true, set_ids: true };
 
@@ -119,7 +136,7 @@ function doPost(e) {
     return reply_({ ok: false, error: "the sheet is busy, try again" });
   }
   try {
-    const sheet = tab_();
+    const sheet = clientsTab_(); // its titles are checked first (version 5)
     // B..J — everything except "Date added"
     const values = [
       text_(body.client), text_(body.belongs_to), text_(body.line), text_(body.bl),
@@ -138,8 +155,25 @@ function doPost(e) {
     // N — the folder's code in the archive (version 4), when the site has one
     const id = body.id === undefined || body.id === null ? "" : String(body.id);
 
-    // the line of this folder: by its archive code, else by its BL
-    let at = findId_(sheet, id) || findBl_(sheet, body.bl);
+    // the line of this folder: by its archive code, else by its BL — then read
+    // again just before writing (a sort by hand in between moves the lines)
+    let at = 0;
+    let line = null;
+    let moved = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const found = findLine_(sheet, id, body.bl);
+      moved = false;
+      if (!found) break; // no line yet: a new one is added below
+      line = lineCells_(sheet, found, id, body.bl);
+      if (line) {
+        at = found.row;
+        break;
+      }
+      moved = true; // the line moved between the two reads: look again
+    }
+    if (moved) {
+      return reply_({ ok: false, v: VERSION, error: "the Clients table was being sorted or changed at that moment: nothing was written, print the cover again" });
+    }
     const action = at ? "updated" : "added";
     if (at) {
       // same BL printed again: update the line, "Date added" stays the first one
@@ -147,7 +181,7 @@ function doPost(e) {
       // an empty invoice never erases the one already in the line
       if (invoice) sheet.getRange(at, INVOICE_COL).setNumberFormat("@").setValue(invoice);
       if (amount !== "") sheet.getRange(at, INVOICE_COL + 1).setNumberFormat(money).setValue(amount);
-      if (id) sheet.getRange(at, ID_COL).setNumberFormat("@").setValue(id);
+      if (id && String(line[ID_AT]).trim() !== id) sheet.getRange(at, ID_COL).setNumberFormat("@").setValue(id);
     } else {
       at = sheet.getLastRow() + 1;
       // a new sheet has 1000 rows: add room when the table reaches the end
@@ -160,7 +194,7 @@ function doPost(e) {
     SpreadsheetApp.flush();
     return reply_({ ok: true, v: VERSION, action: action, row: at });
   } catch (err) {
-    return reply_({ ok: false, error: String(err && err.message || err) });
+    return reply_({ ok: false, v: VERSION, error: String(err && err.message || err) });
   } finally {
     lock.releaseLock();
   }
@@ -244,35 +278,79 @@ function tab_() {
     sheet.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]).setFontWeight("bold");
     sheet.setFrozenRows(1);
     sheet.getRange("F:F").setWrap(true); // containers: one line per size
-  } else {
-    addHeaders_(sheet);
   }
   return sheet;
 }
 
-/** A table made by an older version: add the titles of the new columns
- *  (Invoice N°, Amount) after the last one — the lines stay as they are. */
-function addHeaders_(sheet) {
-  if (sheet.getMaxColumns() < HEADERS.length) {
-    sheet.insertColumnsAfter(sheet.getMaxColumns(), HEADERS.length - sheet.getMaxColumns());
+/** The "Clients" tab, ready to be written or read: its titles A..N are
+ *  checked first (version 5). Throws the reason when they are not in place. */
+function clientsTab_() {
+  const sheet = tab_();
+  const wrong = checkTitles_(sheet, HEADERS, 10);
+  if (wrong) {
+    throw new Error("Clients table: column " + wrong.col + " is " +
+      (wrong.got ? 'titled "' + wrong.got + '"' : "without a title") + ' but should be "' + wrong.want +
+      '" (a column was inserted, moved, deleted or renamed by hand). Put the titles back in order; nothing was written.');
   }
-  const row = sheet.getRange(1, 1, 1, HEADERS.length).getValues()[0];
-  for (let c = 0; c < HEADERS.length; c++) {
-    if (row[c] === "" || row[c] === null) {
-      sheet.getRange(1, c + 1).setValue(HEADERS[c]).setFontWeight("bold");
-    }
-  }
+  return sheet;
 }
 
-/** Row number of the line with this archive code (Folder ID), or 0. */
-function findId_(sheet, id) {
-  const last = sheet.getLastRow();
-  if (!id || last < 2) return 0;
-  const ids = sheet.getRange(2, ID_COL, last - 1, 1).getDisplayValues();
-  for (let i = ids.length - 1; i >= 0; i--) {
-    if (String(ids[i][0]).trim() === id) return i + 2;
+/** The titles of a table, checked before the site writes in it: a column
+ *  inserted, moved, deleted or renamed by hand would otherwise make it write
+ *  in the wrong column. Columns from `upgradeFrom` on may still be without a
+ *  title (a table made by an older version): their titles are then added —
+ *  only once every title has been checked. Returns null when the table can
+ *  be used, else the first wrong column {col, got, want}. */
+function checkTitles_(sheet, headers, upgradeFrom) {
+  if (sheet.getMaxColumns() < headers.length) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), headers.length - sheet.getMaxColumns());
   }
-  return 0;
+  const row = sheet.getRange(1, 1, 1, headers.length).getDisplayValues()[0];
+  const missing = [];
+  for (let c = 0; c < headers.length; c++) {
+    const got = String(row[c]).trim();
+    if (titleKey_(got) === titleKey_(headers[c])) continue;
+    if (!got && c >= upgradeFrom) {
+      missing.push(c);
+      continue;
+    }
+    return { col: String.fromCharCode(65 + c), got: got.slice(0, 30), want: headers[c] };
+  }
+  missing.forEach(function (c) {
+    sheet.getRange(1, c + 1).setValue(headers[c]).setFontWeight("bold");
+  });
+  return null;
+}
+
+/** "Weight (kg)", "weight kg" and "WEIGHT (KG)" are the same title. */
+function titleKey_(v) {
+  return String(v === undefined || v === null ? "" : v)
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/** The line of a folder: by its Folder ID, else by its BL (the last line
+ *  with it). {row, by: "id" | "bl"} or null. One read. */
+function findLine_(sheet, id, bl) {
+  const last = sheet.getLastRow();
+  if (last < 2) return null;
+  const cells = sheet.getRange(2, BL_COL, last - 1, E_TO_N).getDisplayValues();
+  const key = blKey_(bl);
+  let byBl = 0;
+  for (let i = cells.length - 1; i >= 0; i--) {
+    if (id && String(cells[i][ID_AT]).trim() === id) return { row: i + 2, by: "id" };
+    if (!byBl && key && blKey_(cells[i][0]) === key) byBl = i + 2;
+  }
+  return byBl ? { row: byBl, by: "bl" } : null;
+}
+
+/** The line found, read again just before writing in it: its cells E..N
+ *  when it is still that folder's line, null when it moved meanwhile. */
+function lineCells_(sheet, found, id, bl) {
+  if (found.row > sheet.getLastRow()) return null;
+  const cells = sheet.getRange(found.row, BL_COL, 1, E_TO_N).getDisplayValues()[0];
+  if (found.by === "id") return String(cells[ID_AT]).trim() === id ? cells : null;
+  return blKey_(cells[0]) === blKey_(bl) ? cells : null;
 }
 
 /** Archive copy (version 4): archive_sync writes the Boxes table again and
@@ -298,10 +376,14 @@ function archive_(body) {
   try {
     if (body.kind === "clients_list") return reply_({ ok: true, v: VERSION, rows: clientsList_() });
     if (body.kind === "set_ids") return reply_({ ok: true, v: VERSION, done: setIds_(body.ids) });
-    const boxes = writeBoxes_(Array.isArray(body.boxes) ? body.boxes : []);
-    const result = writeFolderBoxes_(Array.isArray(body.folders) ? body.folders : []);
+    // archive_sync: both tables are checked before anything is written in either
+    const folders = Array.isArray(body.folders) ? body.folders : [];
+    const clients = folders.length ? clientsTab_() : null;
+    const boxTab = boxesTab_();
+    const result = clients ? writeFolderBoxes_(clients, folders) : { found: 0, missing: 0 };
+    const boxes = writeBoxes_(boxTab, Array.isArray(body.boxes) ? body.boxes : []);
     SpreadsheetApp.flush();
-    return reply_({ ok: true, v: VERSION, boxes: boxes, found: result.found, missing: result.missing });
+    return reply_({ ok: true, v: VERSION, boxes: boxes.count, saved: boxes.saved, found: result.found, missing: result.missing });
   } catch (err) {
     return reply_({ ok: false, v: VERSION, error: String(err && err.message || err) });
   } finally {
@@ -309,81 +391,224 @@ function archive_(body) {
   }
 }
 
-/** The "Boxes" table, written again from the first line under the titles. */
-function writeBoxes_(boxes) {
+/** The "Boxes" tab: created with its titles the first time. A tab of that
+ *  name with other titles is not the site's: it is never written. */
+function boxesTab_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName(BOXES.tab) || ss.insertSheet(BOXES.tab);
-  const n = BOXES.headers.length;
   if (sheet.getLastRow() === 0) {
-    sheet.getRange(1, 1, 1, n).setValues([BOXES.headers]).setFontWeight("bold");
+    sheet.getRange(1, 1, 1, BOXES.headers.length).setValues([BOXES.headers]).setFontWeight("bold");
     sheet.setFrozenRows(1);
+    return sheet;
   }
-  const last = sheet.getLastRow();
-  if (last > 1) sheet.getRange(2, 1, last - 1, n).clearContent();
-  if (!boxes.length) return 0;
-  if (boxes.length + 1 > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), boxes.length + 1 - sheet.getMaxRows());
+  const wrong = checkTitles_(sheet, BOXES.headers, BOXES.headers.length);
+  if (wrong) {
+    throw new Error('A tab named "Boxes" has other titles (column ' + wrong.col + ' should be "' + wrong.want +
+      '"): if it is your own tab, rename it — the site needs a Boxes tab of its own. Nothing was written.');
+  }
+  return sheet;
+}
+
+/** The "Boxes" table, the site's copy of every box (written again when a
+ *  box changed). One box leaving it is a box deleted on the site (only an
+ *  empty last box can be); when several would leave at once (e.g. a new
+ *  database), the table is first saved as a new tab, so nothing is lost. */
+function writeBoxes_(sheet, boxes) {
+  const n = BOXES.headers.length;
   const rows = boxes.map(function (b) {
     return [
       Number(b.year) || "", Number(b.number) || "", text_(b.clients), text_(b.status),
       Number(b.folders) || 0, date_(b.opened), date_(b.closed),
     ];
   });
-  const formats = rows.map(function () {
-    return ["0", "0", "@", "@", "0", "dd/MM/yyyy", "dd/MM/yyyy"];
+  const last = sheet.getLastRow();
+  const current = last > 1 ? sheet.getRange(2, 1, last - 1, n).getValues() : [];
+  // nothing changed (the table may also have been sorted by hand): leave it as it is
+  if (sameBoxes_(current, rows)) return { count: rows.length, saved: "" };
+  const keep = {};
+  rows.forEach(function (r) {
+    keep[r[0] + "-" + r[1]] = true;
   });
-  sheet.getRange(2, 1, rows.length, n).setNumberFormats(formats).setValues(rows);
-  return rows.length;
+  const leaving = current.filter(function (r) {
+    return Number(r[0]) && Number(r[1]) && !keep[Number(r[0]) + "-" + Number(r[1])];
+  }).length;
+  const saved = leaving >= 2 ? saveCopy_(sheet) : "";
+  if (last > 1) sheet.getRange(2, 1, last - 1, n).clearContent();
+  if (rows.length) {
+    if (rows.length + 1 > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), rows.length + 1 - sheet.getMaxRows());
+    const formats = rows.map(function () {
+      return ["0", "0", "@", "@", "0", "dd/MM/yyyy", "dd/MM/yyyy"];
+    });
+    sheet.getRange(2, 1, rows.length, n).setNumberFormats(formats).setValues(rows);
+  }
+  return { count: rows.length, saved: saved };
+}
+
+/** The same boxes, whatever their order (dates to the second). */
+function sameBoxes_(current, rows) {
+  const key = function (r) {
+    return JSON.stringify(r.map(function (c) {
+      if (Object.prototype.toString.call(c) === "[object Date]") return Math.round(c.getTime() / 1000);
+      return typeof c === "number" ? c : String(c === null || c === undefined ? "" : c);
+    }));
+  };
+  const a = current.filter(function (r) {
+    return r.some(function (c) { return c !== "" && c !== null; });
+  }).map(key).sort();
+  const b = rows.map(key).sort();
+  return a.length === b.length && a.every(function (k, i) { return k === b[i]; });
+}
+
+/** A copy of the Boxes tab, named "Boxes saved 2026-12-02 14-05-09". */
+function saveCopy_(sheet) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const base = "Boxes saved " + Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "yyyy-MM-dd HH-mm-ss");
+  let name = base;
+  for (let i = 2; ss.getSheetByName(name); i++) name = base + " (" + i + ")";
+  sheet.copyTo(ss).setName(name);
+  return name;
 }
 
 /** The Box cell (M) of each folder sent, found by its Folder ID (N), else by
- *  its BL (then its Folder ID is written too). One write per column. */
-function writeFolderBoxes_(folders) {
-  if (!folders.length) return { found: 0, missing: 0 };
-  const sheet = tab_();
-  const last = sheet.getLastRow();
-  if (last < 2) return { found: 0, missing: folders.length };
-  const count = last - 1;
-  const bls = sheet.getRange(2, BL_COL, count, 1).getDisplayValues();
-  const idRange = sheet.getRange(2, ID_COL, count, 1);
-  const ids = idRange.getDisplayValues();
-  const boxRange = sheet.getRange(2, BOX_COL, count, 1);
-  const boxCells = boxRange.getDisplayValues();
+ *  its BL — then its Folder ID is written too. Version 5: only the cells that
+ *  change are written; the lines are read again just before writing and
+ *  after, so a sort by hand at that moment is noticed (planned again) instead
+ *  of putting a value on another line. */
+function writeFolderBoxes_(sheet, folders) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const before = readLines_(sheet);
+    const plan = planBoxes_(before, folders);
+    if (!plan.writes.length) return { found: plan.found, missing: plan.missing };
+    if (!sameLines_(before, readLines_(sheet))) continue;
+    applyWrites_(sheet, plan.writes);
+    const after = readLines_(sheet);
+    if (writesHold_(after, plan.writes)) return { found: plan.found, missing: plan.missing };
+    undoStray_(sheet, before, after, plan.writes); // then planned again from the new order
+  }
+  throw new Error("the Clients table was being sorted or changed while the site wrote in it: press Copy again in a moment");
+}
+
+/** A sort by hand during the write itself may have put a value on another
+ *  line: that line gets back what it had. Lines are recognised by their cells
+ *  E..L, which the site never changes here; when two lines have the same
+ *  E..L, nobody can tell them apart and the cell is left as it is. */
+function undoStray_(sheet, before, after, writes) {
+  const print = function (c) {
+    return JSON.stringify(c.slice(0, BOX_AT));
+  };
+  const seen = {};
+  before.cells.forEach(function (c, i) {
+    const k = print(c);
+    seen[k] = seen[k] === undefined ? i : -1; // -1: two lines look the same
+  });
+  const back = [];
+  writes.forEach(function (w) {
+    const now = after.cells[w.row - 2];
+    const planned = before.cells[w.row - 2];
+    if (!now || !planned || print(now) === print(planned)) return; // its own line (or gone)
+    const was = seen[print(now)];
+    if (was === undefined || was < 0) return;
+    const at = w.col === BOX_COL ? BOX_AT : ID_AT;
+    const old = String(before.cells[was][at]);
+    if (String(now[at]) === String(w.value) && old !== String(w.value)) {
+      back.push({ row: w.row, col: w.col, value: old, print: print(now) });
+    }
+  });
+  if (!back.length) return;
+  // only if those lines are still where they are now
+  const check = readLines_(sheet);
+  const still = back.filter(function (b) {
+    const c = check.cells[b.row - 2];
+    return c && print(c) === b.print;
+  });
+  if (still.length) applyWrites_(sheet, still);
+}
+
+/** Which cells to write: a folder's Box cell when it is not already right,
+ *  and its Folder ID when its line is found by its BL (a line with no
+ *  Folder ID yet). */
+function planBoxes_(lines, folders) {
   const byId = {};
   const byBl = {};
-  for (let i = 0; i < count; i++) {
-    const id = String(ids[i][0]).trim();
+  lines.cells.forEach(function (c, i) {
+    const id = String(c[ID_AT]).trim();
     if (id) byId[id] = i;
-    const key = blKey_(bls[i][0]);
+    const key = blKey_(c[0]);
     if (key) byBl[key] = i;
-  }
+  });
+  const writes = [];
+  const linked = {};
   let found = 0;
   let missing = 0;
   folders.forEach(function (f) {
     const id = String(f.id === undefined || f.id === null ? "" : f.id);
-    let i = Object.prototype.hasOwnProperty.call(byId, id) ? byId[id] : undefined;
+    let i = id && Object.prototype.hasOwnProperty.call(byId, id) ? byId[id] : undefined;
+    let link = false;
     if (i === undefined) {
       const key = blKey_(f.bl);
-      if (key && Object.prototype.hasOwnProperty.call(byBl, key) && !String(ids[byBl[key]][0]).trim()) {
-        i = byBl[key];
-        ids[i][0] = id;
+      const j = key && Object.prototype.hasOwnProperty.call(byBl, key) ? byBl[key] : undefined;
+      if (id && j !== undefined && !String(lines.cells[j][ID_AT]).trim() && !linked[j]) {
+        i = j;
+        link = true;
+        linked[j] = true;
       }
     }
     if (i === undefined) {
       missing++;
       return;
     }
-    boxCells[i][0] = text_(f.box);
     found++;
+    const box = text_(f.box);
+    if (String(lines.cells[i][BOX_AT]) !== box) writes.push({ row: i + 2, col: BOX_COL, value: box, id: id, bl: f.bl, link: link });
+    if (link) writes.push({ row: i + 2, col: ID_COL, value: id, id: id, bl: f.bl, link: true });
   });
-  boxRange.setNumberFormat("@").setValues(boxCells);
-  idRange.setNumberFormat("@").setValues(ids);
-  return { found: found, missing: missing };
+  return { writes: writes, found: found, missing: missing };
+}
+
+/** Every line, cells E..N (BL .. Folder ID). One read. */
+function readLines_(sheet) {
+  const last = sheet.getLastRow();
+  return { last: last, cells: last < 2 ? [] : sheet.getRange(2, BL_COL, last - 1, E_TO_N).getDisplayValues() };
+}
+
+/** The lines are still where they were: same number, same BL and Folder ID. */
+function sameLines_(a, b) {
+  if (a.last !== b.last) return false;
+  for (let i = 0; i < a.cells.length; i++) {
+    if (a.cells[i][0] !== b.cells[i][0] || a.cells[i][ID_AT] !== b.cells[i][ID_AT]) return false;
+  }
+  return true;
+}
+
+/** Write the planned cells only: the cells that get the same value, together. */
+function applyWrites_(sheet, writes) {
+  const groups = {};
+  writes.forEach(function (w) {
+    const k = w.col + "|" + w.value;
+    if (!groups[k]) groups[k] = { value: w.value, a1: [] };
+    groups[k].a1.push(String.fromCharCode(64 + w.col) + w.row);
+  });
+  Object.keys(groups).forEach(function (k) {
+    sheet.getRangeList(groups[k].a1).setNumberFormat("@").setValue(groups[k].value);
+  });
+}
+
+/** After writing: each planned cell holds its value, on its folder's line
+ *  (same Folder ID, and the same BL for a line linked now). */
+function writesHold_(lines, writes) {
+  return writes.every(function (w) {
+    const c = lines.cells[w.row - 2];
+    if (!c || String(c[ID_AT]).trim() !== w.id) return false;
+    if (w.link && blKey_(c[0]) !== blKey_(w.bl)) return false;
+    return String(w.col === BOX_COL ? c[BOX_AT] : c[ID_AT]) === String(w.value);
+  });
 }
 
 /** Every Clients line: its row, its cells (a date as an exact time) and the
- *  number format of its Amount (it tells $ from €). */
+ *  number format of its Amount (it tells $ from €). The titles are checked
+ *  first: a moved column would give the site wrong values. */
 function clientsList_() {
-  const sheet = tab_();
+  const sheet = clientsTab_();
   const last = sheet.getLastRow();
   if (last < 2) return [];
   const range = sheet.getRange(2, 1, last - 1, HEADERS.length);
@@ -402,29 +627,33 @@ function clientsList_() {
 }
 
 /** The Folder ID of the lines the site copied into the archive: only where
- *  the line still has the same BL and no other Folder ID. One write. */
+ *  the line still has the same BL and no other Folder ID (or a stale one the
+ *  site names). Only those cells are written, checked before and after. */
 function setIds_(items) {
-  const sheet = tab_();
-  const last = sheet.getLastRow();
-  if (last < 2 || !Array.isArray(items) || !items.length) return 0;
-  const count = last - 1;
-  const bls = sheet.getRange(2, BL_COL, count, 1).getDisplayValues();
-  const idRange = sheet.getRange(2, ID_COL, count, 1);
-  const ids = idRange.getDisplayValues();
-  let done = 0;
-  items.forEach(function (it) {
-    const r = Number(it.row) - 2;
-    if (!(r >= 0 && r < count)) return;
-    if (blKey_(bls[r][0]) !== blKey_(it.bl)) return;          // the line moved: leave it
-    const cur = String(ids[r][0]).trim();
-    // another Folder ID already there: only replaced when the site says it is a stale one
-    if (cur && cur !== String(it.id) && cur !== String(it.old || "")) return;
-    ids[r][0] = String(it.id);
-    done++;
-  });
-  idRange.setNumberFormat("@").setValues(ids);
-  SpreadsheetApp.flush();
-  return done;
+  const sheet = clientsTab_();
+  if (!Array.isArray(items) || !items.length) return 0;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const before = readLines_(sheet);
+    const writes = [];
+    items.forEach(function (it) {
+      const c = before.cells[Number(it.row) - 2];
+      if (!c || blKey_(c[0]) !== blKey_(it.bl)) return;          // the line moved: leave it
+      const id = String(it.id);
+      const cur = String(c[ID_AT]).trim();
+      if (cur === id) return;
+      // another Folder ID already there: only replaced when the site says it is a stale one
+      if (cur && cur !== String(it.old || "")) return;
+      writes.push({ row: Number(it.row), col: ID_COL, value: id, id: id, bl: it.bl, link: true });
+    });
+    if (!writes.length) return 0;
+    if (!sameLines_(before, readLines_(sheet))) continue;
+    applyWrites_(sheet, writes);
+    SpreadsheetApp.flush();
+    const after = readLines_(sheet);
+    if (writesHold_(after, writes)) return writes.length;
+    undoStray_(sheet, before, after, writes);
+  }
+  throw new Error("the Clients table was being sorted or changed while the site wrote in it: try again in a moment");
 }
 
 /** "2026-12-02T10:00:00+01:00" -> a date for the sheet ; empty -> empty. */
@@ -432,18 +661,6 @@ function date_(v) {
   if (!v) return "";
   const d = new Date(v);
   return isNaN(d.getTime()) ? "" : d;
-}
-
-/** Row number of the line with this BL (the last one if several), or 0. */
-function findBl_(sheet, bl) {
-  const key = blKey_(bl);
-  const last = sheet.getLastRow();
-  if (!key || last < 2) return 0;
-  const bls = sheet.getRange(2, BL_COL, last - 1, 1).getDisplayValues();
-  for (let i = bls.length - 1; i >= 0; i--) {
-    if (blKey_(bls[i][0]) === key) return i + 2;
-  }
-  return 0;
 }
 
 /** "hdmu nboa-7731250" and "HDMUNBOA7731250" are the same BL. */

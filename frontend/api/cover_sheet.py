@@ -7,8 +7,11 @@ updates that client's line instead of adding a second one (the sheet side
 does the matching — see cover-sheet/Code.gs at the root of the repository).
 
 Columns: Date added · Client · Appartient à · Shipping line · BL · Containers
-· Packages · Weight (kg) · Goods · Depot. The values are the ones printed on
-the cover (same normalisation as folder_cover_pdf.normalize).
+· Packages · Weight (kg) · Goods · Depot · Invoice N° · Amount. The values are
+the ones printed on the cover (same normalisation as
+folder_cover_pdf.normalize). The two invoice columns need Code.gs version 3;
+the amount is a number shown with its currency ("12 500,00 $"), and a cover
+printed again without an invoice keeps the one already in the line.
 
 Vercel environment variables:
     COVER_SHEET_URL     the Apps Script web app link (…/exec)
@@ -67,6 +70,10 @@ def row(data: Dict, printed: Dict) -> Dict:
         "weight": _number(data.get("weight", "")),
         "goods": printed["goods"],
         "depot": printed["depot"],
+        # Code.gs v3: an empty invoice never erases the one already in the line
+        "invoice_no": printed["invoice_no"],
+        "invoice_amount": float(printed["invoice_value"]) if printed["invoice_value"] is not None else "",
+        "invoice_currency": printed["invoice_currency"],
     }
 
 
@@ -109,19 +116,22 @@ def _refusal(answer: object) -> str:
     return reason[:200]
 
 
-def record(line: Dict) -> Tuple[str, str]:
-    """Send the line. Returns (status, reason):
-    ("added" | "updated", "") on success, ("off", "") when not configured,
-    ("failed", short reason) otherwise."""
+def record(line: Dict) -> Tuple[str, str, int]:
+    """Send the line. Returns (status, reason, script version):
+    ("added" | "updated", "", v) on success, ("off", "", 0) when not
+    configured, ("failed", short reason, 0) otherwise. v is the Code.gs
+    version (1 or 2 = the script in the sheet is older than this site:
+    it writes the line but not the invoice)."""
     url = (os.environ.get("COVER_SHEET_URL") or "").strip()
     if not url:
-        return "off", ""
+        return "off", "", 0
     answer, reason = _send(url, {"secret": (os.environ.get("COVER_SHEET_SECRET") or "").strip(), **line})
     if answer is None:
-        return "failed", reason
+        return "failed", reason, 0
     if not isinstance(answer, dict) or not answer.get("ok"):
-        return "failed", _refusal(answer)
-    return ("updated" if answer.get("action") == "updated" else "added"), ""
+        return "failed", _refusal(answer), 0
+    version = answer.get("v") if isinstance(answer.get("v"), int) else 1
+    return ("updated" if answer.get("action") == "updated" else "added"), "", version
 
 
 # --------------------------------------------------------------------------

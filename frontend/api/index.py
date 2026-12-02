@@ -84,7 +84,7 @@ app.add_middleware(
     allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Content-Disposition", "X-Cover-Sheet", "X-Cover-Sheet-Error"],
+    expose_headers=["Content-Disposition", "X-Cover-Sheet", "X-Cover-Sheet-Error", "X-Cover-Sheet-Old"],
 )
 
 # --------------------------------------------------------------------------
@@ -1367,6 +1367,9 @@ class FolderCoverIn(BaseModel):
     eta: str = ""                   # dd/mm/yyyy -> "21 Octobre 2026"; empty = box left for the pen
     depot: str = ""                 # e.g. "SNTR" -> printed "Dépôt-SNTR"; empty = not at a depot
     belongs_to: str = ""            # "Appartient à / ملك ل": the name alone, top of the page
+    invoice_no: str = ""            # optional: "Facture N°", above the pen boxes
+    invoice_amount: str = ""        # optional: as typed ("12 500,50") -> "12 500,50 $"
+    invoice_currency: str = "USD"   # "USD" ($) | "EUR" (€)
 
 
 class CoverUnlockIn(BaseModel):
@@ -1387,6 +1390,10 @@ def folder_cover(req: FolderCoverIn, request: Request, x_cover_code: str = Heade
         raise HTTPException(status_code=400, detail="Client name is required.")
     fc = _fc()
     try:
+        fc.normalize(req.model_dump())       # e.g. an invoice amount that is not a number
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
         pdf_bytes = fc.build_folder_cover(req.model_dump())
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Cover PDF generation failed: {exc}") from exc
@@ -1395,14 +1402,17 @@ def folder_cover(req: FolderCoverIn, request: Request, x_cover_code: str = Heade
     cs = _cs()
     try:
         data = req.model_dump()
-        sheet, reason = cs.record(cs.row(data, fc.normalize(data)))
+        sheet, reason, version = cs.record(cs.row(data, fc.normalize(data)))
     except Exception as exc:
         print(f"[cover-sheet] {exc!r}")
-        sheet, reason = "failed", "the line could not be prepared"
+        sheet, reason, version = "failed", "the line could not be prepared", 0
     headers = {
         "Content-Disposition": f'attachment; filename="couverture_{name}.pdf"',
         "X-Cover-Sheet": sheet,
     }
+    if sheet in ("added", "updated") and version < 3:
+        # the script in the sheet is older than version 3: no invoice columns
+        headers["X-Cover-Sheet-Old"] = str(version)
     if reason:
         # percent-encoded: a header must be ASCII, the reason can be French/Arabic
         headers["X-Cover-Sheet-Error"] = urllib.parse.quote(reason, safe=" ():,.'=/-")

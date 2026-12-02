@@ -21,6 +21,13 @@ Optional: the name of the person the folder belongs to ("Appartient à / ملك 
 in the form) is printed alone in a thin box at the very top, and when the
 folder is at a depot, "Dépôt-<name>" goes in a stamp-like box next to N° BL.
 
+Optional too, the client's invoice: "Facture N°" and "Montant" (in $ or €,
+printed "12 500,00 $") in their own boxes just above the pen boxes — only
+what was typed is printed, nothing at all when both are empty.
+
+The footer reads "Transit Belarbi Tayeb 2026": the year of the day the cover
+is printed (Algerian time), so it changes by itself on the 1st of January.
+
 Shipping line logos: put the image in api/logos/ named after the line
 (hmm.png, cma-cgm.png, msc.png, maersk.png, akkon.png, white-line.png,
 cosco.png, arkas.png — or any other line: "Turkon Line" -> turkon-line.png).
@@ -31,6 +38,8 @@ line name is printed instead, in big letters.
 
 import io
 import re
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -54,7 +63,12 @@ GREY = (90, 90, 90)
 LINE_GREY = (200, 200, 200)
 PEN_H = 38.0                  # pen boxes at the bottom
 FOOTER_H = 9.0                # office name under a thin line, very bottom
-OFFICE = "Transit Belarbi Tayeb"
+OFFICE = "Transit Belarbi Tayeb"       # + the year: "Transit Belarbi Tayeb 2026"
+DZ = timezone(timedelta(hours=1))      # Africa/Algiers, no daylight saving: the year of the footer
+INV_H = 24.0                  # invoice boxes (optional), just above the pen boxes
+INV_GAP = 6.0
+CURRENCIES = {"USD": "$", "EUR": "€"}  # invoice amount: printed "12 500,00 $" / "12 500,00 €"
+AMOUNT_MAX = Decimal("999999999999.99")
 PT = 0.3528                   # 1 pt in mm
 GOODS_MAX = 120               # characters of Goods printed (same limit in the form)
 
@@ -172,6 +186,50 @@ def fmt_date_fr(v: str) -> str:
     if len(year) == 2:
         year = f"20{year}"
     return f"{day:02d} {MOIS[month - 1]} {year}"
+
+
+# Arabic-Indic digits typed on a phone (١٢٥٠٠ / ۱۲۵۰۰) and the Arabic decimal / thousands signs
+_AR_DIGITS = {**{0x0660 + i: str(i) for i in range(10)}, **{0x06F0 + i: str(i) for i in range(10)},
+              0x066B: ".", 0x066C: ","}
+
+
+def parse_amount(v) -> Optional[Decimal]:
+    """The invoice amount as typed -> Decimal ; empty -> None.
+    '12500', '12 500', '12 500,50', '12500.5', '12,500.50', '12.500,50',
+    '1.250.000' and '1,250,000' are all understood (a $ or € typed with it is
+    ignored). Anything else raises ValueError — the page shows what will be
+    printed before the cover is made."""
+    t = str(v or "").translate(_AR_DIGITS)
+    t = re.sub(r"[\s\u00a0\u202f']+", "", t)
+    t = re.sub(r"^(?:US\$|USD|EUR|[$€])|(?:US\$|USD|EUR|[$€])$", "", t, flags=re.I)
+    if not t:
+        return None
+    if re.fullmatch(r"[0-9]{1,3}([.,])[0-9]{3}(?:\1[0-9]{3})*", t):
+        t = re.sub(r"[.,]", "", t)          # 12,500 or 1.250.000: thousands only
+    else:
+        last = max(t.rfind("."), t.rfind(","))
+        if last >= 0:                       # the last sign is the decimal one
+            head, tail = t[:last], t[last + 1:]
+            if not re.fullmatch(r"[0-9]{1,2}", tail):
+                raise ValueError("bad decimals")
+            if head and not re.fullmatch(r"[0-9]{1,3}(?:[.,][0-9]{3})*|[0-9]+", head):
+                raise ValueError("bad thousands")
+            t = re.sub(r"[.,]", "", head or "0") + "." + tail
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,2})?", t):
+        raise ValueError("not a number")
+    try:
+        amount = Decimal(t)
+    except InvalidOperation as exc:
+        raise ValueError("not a number") from exc
+    if amount > AMOUNT_MAX:
+        raise ValueError("too big")
+    return amount
+
+
+def fmt_money(amount: Decimal, currency: str) -> str:
+    """Decimal('12500.5'), 'USD' -> '12 500,50 $' (French style, sign after)."""
+    whole, cents = f"{amount.quantize(Decimal('0.01')):.2f}".split(".")
+    return f"{int(whole):,}".replace(",", " ") + f",{cents} {CURRENCIES.get(currency, '$')}"
 
 
 def fmt_container(c: str) -> str:
@@ -502,13 +560,34 @@ def _render(pdf: _Pdf, d: Dict, s: float, extra: float = 0.0) -> float:
     return y
 
 
-def _footer(pdf: _Pdf) -> None:
-    """Thin line + the office name, at the very bottom of the page."""
+def _footer(pdf: _Pdf, year: int) -> None:
+    """Thin line + the office name and the year, at the very bottom of the page."""
     y = H - M - FOOTER_H + 3.5
     pdf.set_draw_color(*LINE_GREY)
     pdf.set_line_width(0.25)
     pdf.line(M, y, W - M, y)
-    pdf.text_at(M, y + 1.2, INNER, 5, OFFICE, 9.5, False, "C", GREY)
+    pdf.text_at(M, y + 1.2, INNER, 5, f"{OFFICE} {year}", 9.5, False, "C", GREY)
+
+
+def _invoice_boxes(pdf: _Pdf, d: Dict) -> None:
+    """Facture N° | Montant, just above the pen boxes. Only what was typed:
+    both -> two boxes side by side, one -> that box alone, none -> nothing."""
+    tiles = [(fr, ar_, val) for fr, ar_, val in (
+        ("Facture N°", "رقم الفاتورة", d["invoice_no"]),
+        ("Montant", "المبلغ", d["invoice_amount"]),
+    ) if val]
+    if not tiles:
+        return
+    y = H - M - FOOTER_H - PEN_H - INV_GAP - INV_H
+    gap, pad, lab = 6.0, 5.0, 10.5
+    lab_h = lab * PT * 1.6
+    w = (INNER - gap * (len(tiles) - 1)) / len(tiles)
+    for i, (fr, ar_, val) in enumerate(tiles):
+        x = M + i * (w + gap)
+        pdf.box(x, y, w, INV_H)
+        pdf.label(x + pad, y + 3, w - 2 * pad, fr, ar_, lab)
+        size = pdf.fit(val, w - 2 * pad, 22, 8)
+        pdf.text_at(x + pad, y + 3 + lab_h, w - 2 * pad, INV_H - 6 - lab_h, val, size, True)
 
 
 def _pen_boxes(pdf: _Pdf) -> None:
@@ -532,6 +611,13 @@ def normalize(data: Dict) -> Dict:
     client = clean(data.get("client"), 160)
     # "SNTR" -> Dépôt-SNTR ; a typed "Depot SNTR" must not print Dépôt-DEPOT SNTR
     depot = re.sub(r"^d[ée]p[ôo]t\b[\s\-:]*", "", clean(data.get("depot"), 40), flags=re.I)
+    try:
+        amount = parse_amount(data.get("invoice_amount"))
+    except ValueError:
+        raise ValueError("Invoice amount: type a number, e.g. 12500 or 12 500,50.") from None
+    currency = str(data.get("invoice_currency") or "").strip().upper()
+    if currency not in CURRENCIES:
+        currency = "USD"
     return {
         "line": line,
         "client": client if is_ar(client) else client.upper(),
@@ -545,12 +631,21 @@ def normalize(data: Dict) -> Dict:
         "eta": fmt_date_fr(data.get("eta", "")),
         "depot": depot if is_ar(depot) else depot.upper(),
         "belongs_to": clean(data.get("belongs_to"), 60),
+        "invoice_no": clean(data.get("invoice_no"), 40),
+        "invoice_amount": fmt_money(amount, currency) if amount is not None else "",
+        "invoice_value": amount,                       # Decimal | None (for the sheet)
+        "invoice_currency": currency if amount is not None else "",
     }
 
 
-def build_folder_cover(data: Dict) -> bytes:
+def build_folder_cover(data: Dict, now: Optional[datetime] = None) -> bytes:
+    """The cover PDF. Raises ValueError (message for the page) on an invoice
+    amount that is not a number."""
     d = normalize(data)
-    limit = H - M - FOOTER_H - PEN_H - 8   # content must end above the pen boxes
+    year = (now or datetime.now(DZ)).year
+    # content must end above the pen boxes (and above the invoice boxes, if any)
+    has_invoice = bool(d["invoice_no"] or d["invoice_amount"])
+    limit = H - M - FOOTER_H - PEN_H - 8 - ((INV_H + INV_GAP) if has_invoice else 0)
 
     def attempt(scale: float, extra: float = 0.0):
         pdf = _Pdf()
@@ -566,8 +661,9 @@ def build_folder_cover(data: Dict) -> bytes:
         pdf, bottom = attempt(s)
     if bottom < limit - 4:                        # room left: spread the blocks
         pdf, bottom = attempt(s, min(9.0, (limit - bottom) / 4))
+    _invoice_boxes(pdf, d)
     _pen_boxes(pdf)
-    _footer(pdf)
+    _footer(pdf, year)
     out = io.BytesIO()
     pdf.output(out)
     return out.getvalue()

@@ -97,11 +97,16 @@ Quittance) are never touched.
 At the end of the Documents page, **Folder cover** prints the A4 page glued on
 the front of a client's folder (French + Arabic titles, black & white
 friendly, sizes adapt to long names, long goods (up to 120 characters, never
-printed outside their box) and many containers, "Transit Belarbi Tayeb"
-at the bottom; the date, N° déclaration and taxes boxes are left empty to fill
+printed outside their box) and many containers, "Transit Belarbi Tayeb 2026"
+at the bottom — the year of the day the cover is printed (Algerian time), so it
+changes by itself on the 1st of January; the date, N° déclaration and taxes boxes are left empty to fill
 by hand, and the arrival date too when the form leaves it empty; optional: the name the folder belongs to — "Appartient
-à / ملك ل" — alone at the top, and a "Dépôt-SNTR" box next to the BL when the
-folder is at a depot; containers are added like in the Containers section —
+à / ملك ل" — alone at the top, a "Dépôt-SNTR" box next to the BL when the
+folder is at a depot, and the client's **invoice** — "Facture N°" and
+"Montant" in $ or € (switch next to the amount), printed "12 500,00 $" — in
+their own boxes just above the date / N° déclaration / taxes boxes: only what
+is typed is printed, nothing when both are empty (the amount can be typed
+12500, 12 500,50 or 12,500.50; the form shows what will be printed); containers are added like in the Containers section —
 number + 20'/40'/45' — and printed one line per size, "02TC20 : HMMU6458810
 TGHU6123457"): `POST
 /api/folder-cover`, drawn by `frontend/api/folder_cover_pdf.py`. Shipping line
@@ -109,10 +114,16 @@ logos are image files in `frontend/api/logos/` (see the README there).
 
 Every cover also writes the client's line in a **Google Sheet** (one table, one
 line per client: Date added · Client · Appartient à · Shipping line · BL ·
-Containers · Packages · Weight · Goods · Depot). The server does it, so covers
+Containers · Packages · Weight · Goods · Depot · Invoice N° · Amount). The server does it, so covers
 made on any computer land in the same sheet; a cover printed again for the
 same BL updates that line instead of adding a new one (without a BL nothing
-can be matched: each print adds a line). To let colleagues open the table,
+can be matched: each print adds a line), and an invoice left empty on that
+second print keeps the one already in the line. The amount stays a number
+shown with its currency (12 500,00 $ / 12 500,00 €), so the sheet can add
+amounts up. The two invoice columns need `Code.gs` **version 3** (steps at the
+top of the file; the lines already in the table keep them empty): with an
+older script the cover and its line are still made, and the page says the
+invoice was not written. To let colleagues open the table,
 share the sheet with their Gmail addresses. If the sheet can't be
 reached the cover still downloads and the page shows a warning
 (`frontend/api/cover_sheet.py`). Setup, once: paste

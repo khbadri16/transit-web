@@ -11,7 +11,13 @@
  * client's stamp (Cachet), the site adds a line (date, client, document,
  * person, أخذ / أرجع) and reads the table back to show what is still out.
  *
- * Updating from version 1 (the link stays the same, nothing to change in
+ * Version 3 adds two columns at the end of "Clients": "Invoice N°" and
+ * "Amount" (the optional invoice of the Folder cover). The amount is a number
+ * shown with its currency (12 500,00 $ or 12 500,00 €), so it can be added
+ * up. The lines already in the table keep these two cells empty, and a cover
+ * printed again without an invoice keeps the one already in its line.
+ *
+ * Updating from version 1 or 2 (the link stays the same, nothing to change in
  * Vercel): Extensions -> Apps Script, replace all the code with this file,
  * put YOUR word back in SECRET below (the same as before), Save, then
  * Deploy -> Manage deployments -> edit (pencil) -> Version: New version ->
@@ -49,10 +55,14 @@ const TAB = "Clients";
 const HEADERS = [
   "Date added", "Client", "Appartient à", "Shipping line", "BL",
   "Containers", "Packages", "Weight (kg)", "Goods", "Depot",
+  "Invoice N°", "Amount",
 ];
 const BL_COL = 5; // column E
+const INVOICE_COL = 11; // column K: Invoice N°, then L: Amount
+/* the amount stays a number (sums work), shown with its currency */
+const MONEY = { USD: '#,##0.00 "$"', EUR: '#,##0.00 "€"' };
 
-const VERSION = 2;
+const VERSION = 3;
 /* Papers and stamps that leave the office: one table each. The site names
    the table ("documents" / "stamps"); no other tab can be written. */
 const TRACKERS = {
@@ -103,22 +113,30 @@ function doPost(e) {
       return Number.isInteger(v) ? "#,##0" : "#,##0.###";
     });
 
+    // K..L — the invoice (version 3), optional
+    const invoice = text_(body.invoice_no);
+    const amount = typeof body.invoice_amount === "number" && isFinite(body.invoice_amount) ? body.invoice_amount : "";
+    const money = MONEY[body.invoice_currency] || MONEY.USD;
+
     let at = findBl_(sheet, body.bl);
     const action = at ? "updated" : "added";
     if (at) {
       // same BL printed again: update the line, "Date added" stays the first one
       sheet.getRange(at, 2, 1, values.length).setNumberFormats([formats]).setValues([values]);
+      // an empty invoice never erases the one already in the line
+      if (invoice) sheet.getRange(at, INVOICE_COL).setNumberFormat("@").setValue(invoice);
+      if (amount !== "") sheet.getRange(at, INVOICE_COL + 1).setNumberFormat(money).setValue(amount);
     } else {
       at = sheet.getLastRow() + 1;
       // a new sheet has 1000 rows: add room when the table reaches the end
       if (at > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 500);
       // the whole line in one write: a failed write leaves no half line
-      sheet.getRange(at, 1, 1, values.length + 1)
-        .setNumberFormats([["dd/MM/yyyy HH:mm"].concat(formats)])
-        .setValues([[new Date()].concat(values)]);
+      sheet.getRange(at, 1, 1, values.length + 3)
+        .setNumberFormats([["dd/MM/yyyy HH:mm"].concat(formats, ["@", amount === "" ? "General" : money])])
+        .setValues([[new Date()].concat(values, [invoice, amount])]);
     }
     SpreadsheetApp.flush();
-    return reply_({ ok: true, action: action, row: at });
+    return reply_({ ok: true, v: VERSION, action: action, row: at });
   } catch (err) {
     return reply_({ ok: false, error: String(err && err.message || err) });
   } finally {
@@ -204,8 +222,24 @@ function tab_() {
     sheet.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]).setFontWeight("bold");
     sheet.setFrozenRows(1);
     sheet.getRange("F:F").setWrap(true); // containers: one line per size
+  } else {
+    addHeaders_(sheet);
   }
   return sheet;
+}
+
+/** A table made by an older version: add the titles of the new columns
+ *  (Invoice N°, Amount) after the last one — the lines stay as they are. */
+function addHeaders_(sheet) {
+  if (sheet.getMaxColumns() < HEADERS.length) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), HEADERS.length - sheet.getMaxColumns());
+  }
+  const row = sheet.getRange(1, 1, 1, HEADERS.length).getValues()[0];
+  for (let c = 0; c < HEADERS.length; c++) {
+    if (row[c] === "" || row[c] === null) {
+      sheet.getRange(1, c + 1).setValue(HEADERS[c]).setFontWeight("bold");
+    }
+  }
 }
 
 /** Row number of the line with this BL (the last one if several), or 0. */

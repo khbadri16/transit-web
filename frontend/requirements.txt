@@ -9,5 +9,8 @@ python-multipart==0.0.20
 google-genai>=1.14.0
 anthropic>=1.11.0
 upstash-redis>=1.1.0
+# Archive: the database (Postgres, e.g. Neon) and the QR codes of the box labels
+psycopg[binary]>=3.2
+segno>=1.6
 # Local development server only (not used on Vercel):
 uvicorn[standard]==0.35.0

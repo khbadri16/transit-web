@@ -1201,3 +1201,30 @@ body {
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* ---- Archive (src/Archive.tsx) ------------------------------------------ */
+.ar-box-open {
+  background: rgba(16, 185, 129, 0.07);
+  border-color: rgba(52, 211, 153, 0.4);
+  box-shadow:
+    0 0 0 1px rgba(52, 211, 153, 0.08),
+    0 14px 34px -18px rgba(16, 185, 129, 0.45);
+}
+.ar-box-open:hover {
+  border-color: rgba(52, 211, 153, 0.7);
+}
+/* bottom sheet on phones (slides up), centred window on computers (fades in) */
+.ar-sheet {
+  animation: etqUp 0.22s ease;
+}
+@media (min-width: 640px) {
+  .ar-sheet {
+    animation: fadeIn 0.15s ease;
+  }
+}
+/* search boxes have their own clear (×) button: hide the browser's */
+.ar-search::-webkit-search-cancel-button,
+.ar-search::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}

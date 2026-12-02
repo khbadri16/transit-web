@@ -268,3 +268,59 @@ def papers(table: str, entry: Optional[Dict] = None) -> Dict:
         return {**result, "error": _refusal(answer)}
     out, recent = summarize(answer.get("rows") or [])
     return {**result, "added": bool(answer.get("added")), "out": out, "recent": recent}
+
+
+# --------------------------------------------------------------------------
+# Archive copy (Code.gs version 4)
+#
+# The archive lives in the database (archive_db.py); the sheet keeps a copy
+# for reading: the "Box" cell of each folder line ("2027 · Box 12"), its
+# "Folder ID" (links the line to the archive), and a "Boxes" table written
+# again after each change. Same "key" as the papers, so an older script
+# refuses these requests (its answer has no "v" >= 4: the page says the
+# script must be updated) instead of writing them as a client line.
+# --------------------------------------------------------------------------
+
+ARCHIVE_VERSION = 4
+OLD_SCRIPT = "The script in the clients sheet is an old version: replace it with version 4 (steps at the top of cover-sheet/Code.gs)."
+
+
+def _archive_send(payload: Dict) -> Tuple[Optional[Dict], str, str]:
+    """(answer, status, reason) — status: ok | off | old | failed."""
+    url = (os.environ.get("COVER_SHEET_URL") or "").strip()
+    if not url:
+        return None, "off", "COVER_SHEET_URL is not set in Vercel."
+    answer, reason = _send(url, {**payload, "key": (os.environ.get("COVER_SHEET_SECRET") or "").strip()})
+    if answer is None:
+        return None, "failed", reason
+    if not isinstance(answer, dict) or not isinstance(answer.get("v"), int) or answer["v"] < ARCHIVE_VERSION:
+        return None, "old", OLD_SCRIPT
+    if not answer.get("ok"):
+        return None, "failed", _refusal(answer)
+    return answer, "ok", ""
+
+
+def archive_sync(boxes: List[Dict], folders: List[Dict]) -> Dict:
+    """Write the Boxes table again and the Box cell of these folders.
+    Returns {"status", "error", "found", "missing"}."""
+    answer, status, reason = _archive_send({"kind": "archive_sync", "boxes": boxes, "folders": folders})
+    out = {"status": status, "error": reason, "found": 0, "missing": 0}
+    if answer:
+        out["found"] = int(answer.get("found") or 0)
+        out["missing"] = int(answer.get("missing") or 0)
+    return out
+
+
+def clients_rows() -> Tuple[str, str, List[Dict]]:
+    """Every line of the Clients table: (status, reason, rows)."""
+    answer, status, reason = _archive_send({"kind": "clients_list"})
+    rows = answer.get("rows") if answer and isinstance(answer.get("rows"), list) else []
+    return status, reason, rows
+
+
+def set_folder_ids(items: List[Dict]) -> Tuple[str, str, int]:
+    """Write the Folder ID of the lines copied into the archive."""
+    if not items:
+        return "ok", "", 0
+    answer, status, reason = _archive_send({"kind": "set_ids", "ids": items})
+    return status, reason, int(answer.get("done") or 0) if answer else 0

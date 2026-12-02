@@ -310,12 +310,16 @@ export default function FolderCover({ source }: { source: CoverSource }) {
       /* the server also writes the client's line in the Google Sheet ("off" = not set up) */
       const sheet = res.headers.get("X-Cover-Sheet");
       const oldScript = res.headers.get("X-Cover-Sheet-Old");
+      /* the folder is also saved in the Archive ("off" = no database yet) */
+      const archiveFailed = res.headers.get("X-Archive") === "failed";
       const hasInvoice = !!(c.invoiceNo.trim() || c.invoiceAmount.trim());
       if ((sheet === "added" || sheet === "updated") && oldScript && hasInvoice) {
         setError(
           "The cover was made and the clients sheet was updated, but WITHOUT the invoice: the script in the sheet is an old version. " +
             "Replace it with version 3 (steps at the top of cover-sheet/Code.gs), then print the cover again."
         );
+      } else if (archiveFailed) {
+        setError("The cover was made, but the folder could not be saved in the Archive (database not reachable): print the cover again later to add it.");
       } else if (sheet === "added" || sheet === "updated") {
         showNote(sheet === "added" ? "Cover ready — added to the clients sheet." : "Cover ready — this BL was already in the clients sheet: its line was updated.", 6000);
       } else if (sheet === "failed") {

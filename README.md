@@ -172,6 +172,52 @@ variables:
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | the Upstash database |
 | `VISIT_DAY_CODE` | the office access code (asked once per computer) |
 
+A fifth page, **Archive** (`#/archive`), keeps the boxes in which the
+client folders are stored. Every Folder cover saves its folder there (one
+per BL, like the clients sheet: a cover printed again updates its folder,
+and its box stays). **Open a new box**: it takes the next number of the year
+— 1, 2, 3… again from 1 every year (only the very first box of a year may
+take another number) — and you type its client(s). **Add folders** lists the
+folders of those clients first (or all of them; search by client, BL or
+container); a folder already in another box is moved after asking, and a
+folder of a client not on the box asks whether to add the name.
+**Close box**: the box label downloads — 11 × 17 cm in the middle of an A4,
+inside a dashed line to cut: the year big at the top (the year the box was
+opened), the box number, its QR code, the client names, and "Transit
+Belarbi Tayeb <year>" at the bottom. Nothing that changes is printed on it
+(no dates, no folder count): a closed box can be opened again, folders added
+or taken out, the label stays valid; only a change of client names asks for
+the label to be printed again ("Label PDF", any time). The QR code holds the
+box's own link (`#/box/<secret key>`), never its folders: scanning it opens
+the box's page with its folders and their details — without the code, read
+only (nobody can guess another box's link); with the code, the same page has
+the edit buttons. **Find a folder** (search at the top) says in which box of
+which year every folder of a client, BL or container is. Only an empty box,
+the last one of its year, can be deleted (a box opened by mistake). Behind the
+Folder cover code (`COVER_CODE`). Phones: the whole page, and the box page
+opened by a QR code, are made for a phone.
+
+The archive is saved in a **Postgres database** (`frontend/api/archive_db.py`;
+label and QR code: `frontend/api/archive_label.py`), and the clients Google
+Sheet keeps a copy, written after each change: the **Box** of each folder
+line ("2027 · Box 12"), its **Folder ID** (links the line to the archive —
+leave it as it is) and a **Boxes** table. It needs `Code.gs` **version 4**;
+"Copy again" (bottom of the Archive page) writes the whole copy again, and
+"Copy the sheet's lines into the archive" makes folders of the lines printed
+before the archive existed (once — lines already copied are skipped). Change
+boxes on the site: the sheet is a copy. Setup, once:
+
+1. Vercel → the project → **Storage** → **Create Database** → **Neon**
+   (Serverless Postgres), free plan, a European region → **Connect** it to
+   the project (all environments). It adds `DATABASE_URL`. Redeploy.
+2. Replace the script of the clients sheet with `cover-sheet/Code.gs`
+   (version 4 — steps at the top of the file).
+
+| Variable | What |
+| --- | --- |
+| `DATABASE_URL` | the Postgres database (added by Vercel with Neon; `POSTGRES_URL` also works) — without it the Archive page shows these steps, and covers work as before |
+| `SITE_URL` | optional: the address printed in the QR codes (default: the site's production address given by Vercel). The labels stay on the boxes for years: keep that address working |
+
 The tariff annex (ملحق التعريفات الجمركية) can read invoices and find HS codes
 with **Gemini or Claude** (switch in the page; same steps for both, see
 `frontend/api/tariff_core.py`). Keys in Vercel:

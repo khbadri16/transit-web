@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ClipboardCopy, FileDown, FolderOpen, KeyRound, Loader2, Lock, Plus, Trash2, X } from "lucide-react";
+import { AlertTriangle, ClipboardCopy, FileDown, FolderOpen, KeyRound, Loader2, Lock, Plus, Receipt, Trash2, X } from "lucide-react";
 import { SIZES, SIZE_ACTIVE, SIZE_STYLES, marqueFor, type Size } from "./containerSizes";
 import { useCoverCode } from "./coverCode";
 
@@ -49,6 +49,52 @@ export type CoverSource = {
 /** One row of the list — same as the Containers section above (number + 20/40/45). */
 type CoverContainer = { id: string; number: string; size: Size };
 
+/** Invoice amount currency — printed "12 500,00 $" / "12 500,00 €". */
+type Currency = "USD" | "EUR";
+const CURRENCIES: Currency[] = ["USD", "EUR"];
+const CURRENCY_SIGN: Record<Currency, string> = { USD: "$", EUR: "€" };
+
+/** Arabic-Indic digits typed on a phone (١٢٥٠٠) and the Arabic decimal / thousands signs. */
+const asciiDigits = (s: string) =>
+  s
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/\u066B/g, ".")
+    .replace(/\u066C/g, ",");
+
+/**
+ * The invoice amount as typed -> number ; "" -> null ; not a number -> NaN.
+ * Same rules as the server (folder_cover_pdf.parse_amount): "12500",
+ * "12 500,50", "12,500.50", "12.500,50", "1.250.000" are all understood.
+ */
+function parseAmount(value: string): number | null {
+  let t = asciiDigits(value).replace(/[\s\u00a0\u202f']+/g, "");
+  t = t.replace(/^(?:US\$|USD|EUR|[$€])|(?:US\$|USD|EUR|[$€])$/gi, "");
+  if (!t) return null;
+  if (/^[0-9]{1,3}([.,])[0-9]{3}(?:\1[0-9]{3})*$/.test(t)) {
+    t = t.replace(/[.,]/g, ""); // 12,500 or 1.250.000: thousands only
+  } else {
+    const last = Math.max(t.lastIndexOf("."), t.lastIndexOf(","));
+    if (last >= 0) {
+      // the last sign is the decimal one
+      const head = t.slice(0, last);
+      const tail = t.slice(last + 1);
+      if (!/^[0-9]{1,2}$/.test(tail)) return NaN;
+      if (head && !/^(?:[0-9]{1,3}(?:[.,][0-9]{3})*|[0-9]+)$/.test(head)) return NaN;
+      t = `${(head || "0").replace(/[.,]/g, "")}.${tail}`;
+    }
+  }
+  if (!/^[0-9]+(?:\.[0-9]{1,2})?$/.test(t)) return NaN;
+  const n = Number(t);
+  return n > 999999999999.99 ? NaN : n;
+}
+
+/** 12500.5, "USD" -> "12 500,50 $" (what the cover prints). */
+const fmtMoney = (n: number, cur: Currency) => {
+  const [whole, cents] = n.toFixed(2).split(".");
+  return `${whole.replace(/\B(?=(\d{3})+(?!\d))/g, " ")},${cents} ${CURRENCY_SIGN[cur]}`;
+};
+
 const newRow = (number = "", size: Size = "20"): CoverContainer => ({ id: crypto.randomUUID(), number, size });
 
 type Cover = {
@@ -66,6 +112,9 @@ type Cover = {
   eta: string; // dd/mm/yyyy; empty = the Arrivée box stays empty for the pen
   depotOn: boolean;
   depot: string; // "SNTR" -> "Dépôt-SNTR" next to the BL
+  invoiceNo: string; // optional — printed above the pen boxes only when typed
+  invoiceAmount: string; // optional — as typed: "12500", "12 500,50"...
+  invoiceCurrency: Currency;
 };
 
 const EMPTY: Cover = {
@@ -83,6 +132,9 @@ const EMPTY: Cover = {
   eta: "",
   depotOn: false,
   depot: "",
+  invoiceNo: "",
+  invoiceAmount: "",
+  invoiceCurrency: "USD",
 };
 
 const slug = (s: string) =>
@@ -168,6 +220,8 @@ export default function FolderCover({ source }: { source: CoverSource }) {
   const set = <K extends keyof Cover>(k: K, v: Cover[K]) => setC((prev) => ({ ...prev, [k]: v }));
 
   const line = c.lineChoice === OTHER ? c.lineOther.trim() : c.lineChoice;
+  const amount = useMemo(() => parseAmount(c.invoiceAmount), [c.invoiceAmount]);
+  const amountBad = amount !== null && Number.isNaN(amount);
   const filled = useMemo(() => c.containers.filter((r) => r.number.trim()), [c.containers]);
   /* what the cover prints: one "XXTC<size>" line per size */
   const perSize = useMemo(() => SIZES.map((s) => ({ s, n: filled.filter((r) => r.size === s).length })).filter((x) => x.n), [filled]);
@@ -213,6 +267,7 @@ export default function FolderCover({ source }: { source: CoverSource }) {
     if (!c.client.trim()) return setError("Type the client name.");
     if (c.depotOn && !c.depot.trim()) return setError("Type the depot name, or turn Dépôt off.");
     if (filled.length > 60) return setError(`The cover holds up to 60 containers (you have ${filled.length}).`);
+    if (amountBad) return setError("Invoice amount: type a number, e.g. 12500 or 12 500,50 — or leave it empty.");
     setBusy(true);
     try {
       const res = await fetch(`${API_URL}/api/folder-cover`, {
@@ -231,6 +286,9 @@ export default function FolderCover({ source }: { source: CoverSource }) {
           eta: c.eta,
           depot: c.depotOn ? c.depot : "",
           belongs_to: c.belongsTo,
+          invoice_no: c.invoiceNo,
+          invoice_amount: c.invoiceAmount,
+          invoice_currency: c.invoiceCurrency,
         }),
       });
       if (!res.ok) {
@@ -251,7 +309,18 @@ export default function FolderCover({ source }: { source: CoverSource }) {
       window.setTimeout(() => URL.revokeObjectURL(url), 2000);
       /* the server also writes the client's line in the Google Sheet ("off" = not set up) */
       const sheet = res.headers.get("X-Cover-Sheet");
-      if (sheet === "added" || sheet === "updated") {
+      const oldScript = res.headers.get("X-Cover-Sheet-Old");
+      /* the folder is also saved in the Archive ("off" = no database yet) */
+      const archiveFailed = res.headers.get("X-Archive") === "failed";
+      const hasInvoice = !!(c.invoiceNo.trim() || c.invoiceAmount.trim());
+      if ((sheet === "added" || sheet === "updated") && oldScript && hasInvoice) {
+        setError(
+          "The cover was made and the clients sheet was updated, but WITHOUT the invoice: the script in the sheet is an old version. " +
+            "Replace it with version 3 (steps at the top of cover-sheet/Code.gs), then print the cover again."
+        );
+      } else if (archiveFailed) {
+        setError("The cover was made, but the folder could not be saved in the Archive (database not reachable): print the cover again later to add it.");
+      } else if (sheet === "added" || sheet === "updated") {
         showNote(sheet === "added" ? "Cover ready — added to the clients sheet." : "Cover ready — this BL was already in the clients sheet: its line was updated.", 6000);
       } else if (sheet === "failed") {
         let why = res.headers.get("X-Cover-Sheet-Error") || "";
@@ -545,6 +614,67 @@ export default function FolderCover({ source }: { source: CoverSource }) {
                   ))}
                 </datalist>
               </label>
+            </div>
+            {/* invoice — optional, printed just above the pen boxes (only what is typed) */}
+            <div className="md:col-span-2 rounded-xl border border-slate-700/70 bg-slate-900/40 p-3 sm:p-4">
+              <div className="flex items-center gap-2 mb-3">
+                <Receipt size={16} className="text-indigo-300 shrink-0" />
+                <span className="flex-1">{label("Invoice", "الفاتورة", false, true)}</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1.5">
+                  <span className="flex items-baseline justify-between gap-2 text-xs text-slate-400">
+                    <span>Invoice N°</span>
+                    <span dir="rtl">رقم الفاتورة</span>
+                  </span>
+                  <input className="input font-mono" maxLength={40} value={c.invoiceNo} onChange={(e) => set("invoiceNo", e.target.value)} placeholder="e.g. FA-2026-0142" />
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="flex items-baseline justify-between gap-2 text-xs text-slate-400">
+                    <span>Amount</span>
+                    <span dir="rtl">المبلغ</span>
+                  </span>
+                  <span className="flex items-center gap-2">
+                    <input
+                      className={`input flex-1 min-w-0 ${amountBad ? "!border-rose-400/70" : ""}`}
+                      inputMode="decimal"
+                      maxLength={24}
+                      value={c.invoiceAmount}
+                      onChange={(e) => set("invoiceAmount", e.target.value)}
+                      placeholder="e.g. 12500"
+                      aria-invalid={amountBad}
+                    />
+                    <span className="seg shrink-0" role="group" aria-label="Currency">
+                      {CURRENCIES.map((cur) => (
+                        <button
+                          key={cur}
+                          type="button"
+                          onClick={() => set("invoiceCurrency", cur)}
+                          className={`seg-btn !text-sm ${c.invoiceCurrency === cur ? "seg-active bg-indigo-500/30" : ""}`}
+                          aria-pressed={c.invoiceCurrency === cur}
+                          title={cur}
+                        >
+                          {CURRENCY_SIGN[cur]}
+                        </button>
+                      ))}
+                    </span>
+                  </span>
+                </label>
+              </div>
+              <p className={`mt-2 text-[11px] ${amountBad ? "text-rose-300" : "text-slate-500"}`}>
+                {amountBad ? (
+                  "Not a number — type it like 12500 or 12 500,50."
+                ) : amount !== null ? (
+                  <>
+                    Printed on the cover: <b className="text-slate-200">{fmtMoney(amount, c.invoiceCurrency)}</b>
+                    {c.invoiceNo.trim() ? "" : " (no invoice N°)"}
+                  </>
+                ) : c.invoiceNo.trim() ? (
+                  "Only the invoice N° is printed (no amount)."
+                ) : (
+                  "Leave empty: nothing about the invoice is printed. Typed, it goes above the Date / N° Déclaration / Taxes boxes."
+                )}
+              </p>
             </div>
           </div>
 

@@ -97,11 +97,16 @@ Quittance) are never touched.
 At the end of the Documents page, **Folder cover** prints the A4 page glued on
 the front of a client's folder (French + Arabic titles, black & white
 friendly, sizes adapt to long names, long goods (up to 120 characters, never
-printed outside their box) and many containers, "Transit Belarbi Tayeb"
-at the bottom; the date, N° déclaration and taxes boxes are left empty to fill
+printed outside their box) and many containers, "Transit Belarbi Tayeb 2026"
+at the bottom — the year of the day the cover is printed (Algerian time), so it
+changes by itself on the 1st of January; the date, N° déclaration and taxes boxes are left empty to fill
 by hand, and the arrival date too when the form leaves it empty; optional: the name the folder belongs to — "Appartient
-à / ملك ل" — alone at the top, and a "Dépôt-SNTR" box next to the BL when the
-folder is at a depot; containers are added like in the Containers section —
+à / ملك ل" — alone at the top, a "Dépôt-SNTR" box next to the BL when the
+folder is at a depot, and the client's **invoice** — "Facture N°" and
+"Montant" in $ or € (switch next to the amount), printed "12 500,00 $" — in
+their own boxes just above the date / N° déclaration / taxes boxes: only what
+is typed is printed, nothing when both are empty (the amount can be typed
+12500, 12 500,50 or 12,500.50; the form shows what will be printed); containers are added like in the Containers section —
 number + 20'/40'/45' — and printed one line per size, "02TC20 : HMMU6458810
 TGHU6123457"): `POST
 /api/folder-cover`, drawn by `frontend/api/folder_cover_pdf.py`. Shipping line
@@ -109,10 +114,16 @@ logos are image files in `frontend/api/logos/` (see the README there).
 
 Every cover also writes the client's line in a **Google Sheet** (one table, one
 line per client: Date added · Client · Appartient à · Shipping line · BL ·
-Containers · Packages · Weight · Goods · Depot). The server does it, so covers
+Containers · Packages · Weight · Goods · Depot · Invoice N° · Amount). The server does it, so covers
 made on any computer land in the same sheet; a cover printed again for the
 same BL updates that line instead of adding a new one (without a BL nothing
-can be matched: each print adds a line). To let colleagues open the table,
+can be matched: each print adds a line), and an invoice left empty on that
+second print keeps the one already in the line. The amount stays a number
+shown with its currency (12 500,00 $ / 12 500,00 €), so the sheet can add
+amounts up. The two invoice columns need `Code.gs` **version 3** (steps at the
+top of the file; the lines already in the table keep them empty): with an
+older script the cover and its line are still made, and the page says the
+invoice was not written. To let colleagues open the table,
 share the sheet with their Gmail addresses. If the sheet can't be
 reached the cover still downloads and the page shows a warning
 (`frontend/api/cover_sheet.py`). Setup, once: paste
@@ -160,6 +171,52 @@ variables:
 | --- | --- |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | the Upstash database |
 | `VISIT_DAY_CODE` | the office access code (asked once per computer) |
+
+A fifth page, **Archive** (`#/archive`), keeps the boxes in which the
+client folders are stored. Every Folder cover saves its folder there (one
+per BL, like the clients sheet: a cover printed again updates its folder,
+and its box stays). **Open a new box**: it takes the next number of the year
+— 1, 2, 3… again from 1 every year (only the very first box of a year may
+take another number) — and you type its client(s). **Add folders** lists the
+folders of those clients first (or all of them; search by client, BL or
+container); a folder already in another box is moved after asking, and a
+folder of a client not on the box asks whether to add the name.
+**Close box**: the box label downloads — 11 × 17 cm in the middle of an A4,
+inside a dashed line to cut: the year big at the top (the year the box was
+opened), the box number, its QR code, the client names, and "Transit
+Belarbi Tayeb <year>" at the bottom. Nothing that changes is printed on it
+(no dates, no folder count): a closed box can be opened again, folders added
+or taken out, the label stays valid; only a change of client names asks for
+the label to be printed again ("Label PDF", any time). The QR code holds the
+box's own link (`#/box/<secret key>`), never its folders: scanning it opens
+the box's page with its folders and their details — without the code, read
+only (nobody can guess another box's link); with the code, the same page has
+the edit buttons. **Find a folder** (search at the top) says in which box of
+which year every folder of a client, BL or container is. Only an empty box,
+the last one of its year, can be deleted (a box opened by mistake). Behind the
+Folder cover code (`COVER_CODE`). Phones: the whole page, and the box page
+opened by a QR code, are made for a phone.
+
+The archive is saved in a **Postgres database** (`frontend/api/archive_db.py`;
+label and QR code: `frontend/api/archive_label.py`), and the clients Google
+Sheet keeps a copy, written after each change: the **Box** of each folder
+line ("2027 · Box 12"), its **Folder ID** (links the line to the archive —
+leave it as it is) and a **Boxes** table. It needs `Code.gs` **version 4**;
+"Copy again" (bottom of the Archive page) writes the whole copy again, and
+"Copy the sheet's lines into the archive" makes folders of the lines printed
+before the archive existed (once — lines already copied are skipped). Change
+boxes on the site: the sheet is a copy. Setup, once:
+
+1. Vercel → the project → **Storage** → **Create Database** → **Neon**
+   (Serverless Postgres), free plan, a European region → **Connect** it to
+   the project (all environments). It adds `DATABASE_URL`. Redeploy.
+2. Replace the script of the clients sheet with `cover-sheet/Code.gs`
+   (version 4 — steps at the top of the file).
+
+| Variable | What |
+| --- | --- |
+| `DATABASE_URL` | the Postgres database (added by Vercel with Neon; `POSTGRES_URL` also works) — without it the Archive page shows these steps, and covers work as before |
+| `SITE_URL` | optional: the address printed in the QR codes (default: the site's production address given by Vercel). The labels stay on the boxes for years: keep that address working |
 
 The tariff annex (ملحق التعريفات الجمركية) can read invoices and find HS codes
 with **Gemini or Claude** (switch in the page; same steps for both, see

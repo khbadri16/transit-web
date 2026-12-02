@@ -15,7 +15,12 @@ Routes are prefixed with /api because Vercel rewrites /api/* to this file
                            the office access code (see api/visit_days.py)
     POST /api/folder-cover -> folder cover page (PDF) — api/folder_cover_pdf.py;
                            also adds the client's line to the Google Sheet
-                           (api/cover_sheet.py)
+                           (api/cover_sheet.py) and saves the folder in the
+                           Archive (api/archive_db.py)
+    /api/archive/...    -> Archive: boxes of folders (Postgres, DATABASE_URL),
+                           box label PDF + QR (api/archive_label.py), copy in
+                           the Google Sheet — behind the Folder cover code,
+                           except a box's page opened by its QR code
     GET/POST /api/papers/{documents|stamps} -> papers & stamps taken / given
                            back, in the same Google Sheet (api/cover_sheet.py)
     POST /api/bulletin-scanner -> the Bulletin Scanner, filled (.docx) —
@@ -84,7 +89,7 @@ app.add_middleware(
     allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Content-Disposition", "X-Cover-Sheet", "X-Cover-Sheet-Error"],
+    expose_headers=["Content-Disposition", "X-Cover-Sheet", "X-Cover-Sheet-Error", "X-Cover-Sheet-Old", "X-Archive"],
 )
 
 # --------------------------------------------------------------------------
@@ -1206,9 +1211,9 @@ def _vd():
 
 @app.middleware("http")
 async def _visits_no_store(request: Request, call_next):
-    """The visit list is private and changes often: never cache it."""
+    """The visit list and the archive are private and change often: never cache them."""
     response = await call_next(request)
-    if request.url.path.startswith("/api/visits"):
+    if request.url.path.startswith(("/api/visits", "/api/archive")):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -1367,6 +1372,9 @@ class FolderCoverIn(BaseModel):
     eta: str = ""                   # dd/mm/yyyy -> "21 Octobre 2026"; empty = box left for the pen
     depot: str = ""                 # e.g. "SNTR" -> printed "Dépôt-SNTR"; empty = not at a depot
     belongs_to: str = ""            # "Appartient à / ملك ل": the name alone, top of the page
+    invoice_no: str = ""            # optional: "Facture N°", above the pen boxes
+    invoice_amount: str = ""        # optional: as typed ("12 500,50") -> "12 500,50 $"
+    invoice_currency: str = "USD"   # "USD" ($) | "EUR" (€)
 
 
 class CoverUnlockIn(BaseModel):
@@ -1387,22 +1395,44 @@ def folder_cover(req: FolderCoverIn, request: Request, x_cover_code: str = Heade
         raise HTTPException(status_code=400, detail="Client name is required.")
     fc = _fc()
     try:
+        fc.normalize(req.model_dump())       # e.g. an invoice amount that is not a number
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
         pdf_bytes = fc.build_folder_cover(req.model_dump())
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Cover PDF generation failed: {exc}") from exc
     name = fc.slug(req.client)[:40] or "dossier"
+    data = req.model_dump()
+    printed = fc.normalize(data)
+    # the folder in the Archive (database, DATABASE_URL) — never blocks the cover
+    folder_id, archive = None, "off"
+    ad = _ar()
+    if ad.configured():
+        try:
+            folder_id = ad.save_cover_folder(printed)
+            archive = "saved"
+        except Exception as exc:
+            print(f"[archive] cover: {exc!r}")
+            archive = "failed"
     # one line per client in the Google Sheet (COVER_SHEET_URL) — never blocks the cover
     cs = _cs()
     try:
-        data = req.model_dump()
-        sheet, reason = cs.record(cs.row(data, fc.normalize(data)))
+        line = cs.row(data, printed)
+        if folder_id:
+            line["id"] = folder_id          # Code.gs v4: links the line to the archive folder
+        sheet, reason, version = cs.record(line)
     except Exception as exc:
         print(f"[cover-sheet] {exc!r}")
-        sheet, reason = "failed", "the line could not be prepared"
+        sheet, reason, version = "failed", "the line could not be prepared", 0
     headers = {
         "Content-Disposition": f'attachment; filename="couverture_{name}.pdf"',
         "X-Cover-Sheet": sheet,
+        "X-Archive": archive,
     }
+    if sheet in ("added", "updated") and version < 3:
+        # the script in the sheet is older than version 3: no invoice columns
+        headers["X-Cover-Sheet-Old"] = str(version)
     if reason:
         # percent-encoded: a header must be ASCII, the reason can be French/Arabic
         headers["X-Cover-Sheet-Error"] = urllib.parse.quote(reason, safe=" ():,.'=/-")
@@ -1459,6 +1489,249 @@ def folder_cover_logo(name: str):
     if not path:
         raise HTTPException(status_code=404, detail="No logo for this line.")
     return FileResponse(path, headers={"Cache-Control": "public, max-age=3600"})
+
+
+# --------------------------------------------------------------------------
+# Archive — the boxes of client folders. Saved in Postgres (DATABASE_URL,
+# api/archive_db.py); box label PDF + QR code in api/archive_label.py; a copy
+# in the clients Google Sheet (cover_sheet.py, Code.gs version 4). Behind the
+# Folder cover code — except a box's own page, opened by the QR code of its
+# label: read only, the link holds the box's secret token.
+# --------------------------------------------------------------------------
+
+BOX_GUARD_MAX = 30          # unknown box links per IP per 15 minutes
+
+
+def _ar():
+    try:
+        from api import archive_db
+    except ImportError:  # loaded outside the package context
+        import sys
+        if str(BASE_DIR) not in sys.path:
+            sys.path.append(str(BASE_DIR))
+        import archive_db
+    return archive_db
+
+
+def _al():
+    try:
+        from api import archive_label
+    except ImportError:  # loaded outside the package context
+        import sys
+        if str(BASE_DIR) not in sys.path:
+            sys.path.append(str(BASE_DIR))
+        import archive_label
+    return archive_label
+
+
+def _archive_call(fn, *args, **kwargs):
+    """Run fn, turn ArchiveError into a clean JSON error (with its extra fields)."""
+    ad = _ar()
+    try:
+        return fn(*args, **kwargs)
+    except ad.ArchiveError as exc:
+        return JSONResponse(status_code=exc.status, content={"detail": str(exc), **exc.extra})
+
+
+def _site_url(request: Request) -> str:
+    """The address printed in the QR codes. SITE_URL if set, else the site's
+    production address (Vercel gives it), else the address of this request.
+    It must keep working for years: the labels are glued on the boxes."""
+    explicit = (os.environ.get("SITE_URL") or "").strip().rstrip("/")
+    if explicit:
+        return explicit if re.match(r"^https?://", explicit) else f"https://{explicit}"
+    prod = (os.environ.get("VERCEL_PROJECT_PRODUCTION_URL") or "").strip().strip("/")
+    if prod:
+        return f"https://{prod}"
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    return f"{proto}://{host}"
+
+
+def _box_link(request: Request, token: str) -> str:
+    return f"{_site_url(request)}/#/box/{token}"
+
+
+def _box_guard(request: Request, failed: bool = False) -> int:
+    """Unknown box links from one IP (best effort, in the Visit day database)."""
+    key = f"ar:fail:{_client_ip(request) or 'unknown'}"
+    try:
+        vd = _vd()
+        if failed:
+            vd.pipeline([["INCR", key], ["EXPIRE", key, 900]])
+            return 0
+        return int(vd.pipeline([["GET", key]])[0] or 0)
+    except Exception:
+        return 0
+
+
+class BoxOpenIn(BaseModel):
+    clients: List[str] = Field(default_factory=list)
+    number: Optional[int] = None     # only for the first box of a year (default: 1)
+
+
+class BoxClientsIn(BaseModel):
+    clients: List[str] = Field(default_factory=list)
+
+
+class BoxPutIn(BaseModel):
+    ids: List[int] = Field(default_factory=list)
+    move: bool = False               # folders in another box: move them
+    clients_action: str = ""         # folders of a client not on the box: "add" | "keep"
+
+
+class SheetSyncIn(BaseModel):
+    full: bool = False               # every folder's Box cell, not only the changed ones
+
+
+@app.get("/api/archive/overview")
+def archive_overview(request: Request, x_cover_code: str = Header("")):
+    _check_cover_code(x_cover_code, request)
+    return _archive_call(_ar().overview)
+
+
+@app.get("/api/archive/search")
+def archive_search(request: Request, q: str = "", x_cover_code: str = Header("")):
+    _check_cover_code(x_cover_code, request)
+    return _archive_call(_ar().search, q)
+
+
+@app.get("/api/archive/clients")
+def archive_clients(request: Request, x_cover_code: str = Header("")):
+    _check_cover_code(x_cover_code, request)
+    return _archive_call(lambda: {"clients": _ar().client_names()})
+
+
+@app.post("/api/archive/boxes")
+def archive_open_box(req: BoxOpenIn, request: Request, x_cover_code: str = Header("")):
+    _check_cover_code(x_cover_code, request)
+    return _archive_call(_ar().open_box, req.clients, req.number)
+
+
+@app.get("/api/archive/box/{token}")
+def archive_box(token: str, request: Request, x_cover_code: str = Header("")):
+    """A box and its folders. Open to anyone with the link (the QR code of the
+    box's label); with the right code, the page also gets the edit buttons."""
+    if _box_guard(request) >= BOX_GUARD_MAX:
+        return JSONResponse(status_code=429, content={"detail": "Too many wrong box links from this network. Try again in 15 minutes."})
+    can_edit, code = False, "none"
+    if (x_cover_code or "").strip():
+        try:
+            _check_cover_code(x_cover_code, request)
+            can_edit, code = True, "ok"
+        except HTTPException as exc:
+            code = "wrong" if exc.status_code == 401 else "error"
+    result = _archive_call(_ar().box_detail, token)
+    if isinstance(result, JSONResponse):
+        if result.status_code == 404:
+            _box_guard(request, failed=True)
+        return result
+    return {**result, "can_edit": can_edit, "code": code, "link": _box_link(request, result["box"]["token"])}
+
+
+@app.get("/api/archive/box/{token}/qr.svg")
+def archive_box_qr(token: str, request: Request):
+    """The QR code of a box (the same as on its label)."""
+    result = _archive_call(_ar().box_token_ok, token)
+    if isinstance(result, JSONResponse):
+        return result
+    svg = _al().qr_svg(_box_link(request, result["token"]))
+    return StreamingResponse(io.BytesIO(svg), media_type="image/svg+xml")
+
+
+@app.get("/api/archive/box/{token}/label")
+def archive_box_label(token: str, request: Request, x_cover_code: str = Header("")):
+    """The label PDF (11 x 17 cm on an A4): year, number, QR, clients."""
+    _check_cover_code(x_cover_code, request)
+
+    def run():
+        b = _ar().box_for_label(token)
+        pdf = _al().build_box_label(b["year"], b["number"], b["clients"], _box_link(request, b["token"]))
+        return StreamingResponse(
+            io.BytesIO(pdf),
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="archive_{b["year"]}_boite_{b["number"]}.pdf"'},
+        )
+
+    return _archive_call(run)
+
+
+@app.put("/api/archive/box/{token}/clients")
+def archive_box_clients(token: str, req: BoxClientsIn, request: Request, x_cover_code: str = Header("")):
+    _check_cover_code(x_cover_code, request)
+    return _archive_call(lambda: {"box": _ar().set_clients(token, req.clients)})
+
+
+@app.get("/api/archive/box/{token}/candidates")
+def archive_box_candidates(token: str, request: Request, scope: str = "box", q: str = "", x_cover_code: str = Header("")):
+    _check_cover_code(x_cover_code, request)
+    return _archive_call(_ar().candidates, token, scope, q)
+
+
+@app.post("/api/archive/box/{token}/folders")
+def archive_box_put(token: str, req: BoxPutIn, request: Request, x_cover_code: str = Header("")):
+    _check_cover_code(x_cover_code, request)
+    return _archive_call(_ar().put_folders, token, req.ids, req.move, req.clients_action)
+
+
+@app.delete("/api/archive/box/{token}/folders/{folder_id}")
+def archive_box_take_out(token: str, folder_id: int, request: Request, x_cover_code: str = Header("")):
+    _check_cover_code(x_cover_code, request)
+    return _archive_call(_ar().take_out, token, folder_id)
+
+
+@app.post("/api/archive/box/{token}/close")
+def archive_box_close(token: str, request: Request, x_cover_code: str = Header("")):
+    _check_cover_code(x_cover_code, request)
+    return _archive_call(_ar().close_box, token)
+
+
+@app.post("/api/archive/box/{token}/reopen")
+def archive_box_reopen(token: str, request: Request, x_cover_code: str = Header("")):
+    _check_cover_code(x_cover_code, request)
+    return _archive_call(_ar().reopen_box, token)
+
+
+@app.delete("/api/archive/box/{token}")
+def archive_box_delete(token: str, request: Request, x_cover_code: str = Header("")):
+    _check_cover_code(x_cover_code, request)
+    return _archive_call(_ar().delete_box, token)
+
+
+@app.post("/api/archive/sheet-sync")
+def archive_sheet_sync(req: SheetSyncIn, request: Request, x_cover_code: str = Header("")):
+    """Copy the archive to the clients sheet: the Boxes table and the Box cell
+    of the folders that changed (every folder with full=True). The page calls
+    it after each change; what could not be copied is sent again next time."""
+    _check_cover_code(x_cover_code, request)
+    ad, cs = _ar(), _cs()
+
+    def run():
+        payload = ad.sheet_payload(full=req.full)
+        result = cs.archive_sync(payload["boxes"], payload["folders"])
+        if result["status"] == "ok":
+            ad.sheet_done(payload["sent"])
+        return {**result, "sent": len(payload["folders"])}
+
+    return _archive_call(run)
+
+
+@app.post("/api/archive/sheet-import")
+def archive_sheet_import(request: Request, x_cover_code: str = Header("")):
+    """Copy the lines already in the clients sheet into the archive (once:
+    a line that has its Folder ID is skipped next time)."""
+    _check_cover_code(x_cover_code, request)
+    ad, cs = _ar(), _cs()
+    status, reason, rows = cs.clients_rows()
+    if status != "ok":
+        return JSONResponse(status_code=503, content={"detail": reason, "code": status})
+
+    def run():
+        result = ad.import_sheet_rows(rows)
+        st, why, done = cs.set_folder_ids(result["ids"])
+        return {k: v for k, v in result.items() if k != "ids"} | {"ids_written": done, "sheet": st, "error": why}
+
+    return _archive_call(run)
 
 
 # --------------------------------------------------------------------------

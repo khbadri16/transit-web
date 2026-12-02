@@ -7,8 +7,11 @@ updates that client's line instead of adding a second one (the sheet side
 does the matching — see cover-sheet/Code.gs at the root of the repository).
 
 Columns: Date added · Client · Appartient à · Shipping line · BL · Containers
-· Packages · Weight (kg) · Goods · Depot. The values are the ones printed on
-the cover (same normalisation as folder_cover_pdf.normalize).
+· Packages · Weight (kg) · Goods · Depot · Invoice N° · Amount. The values are
+the ones printed on the cover (same normalisation as
+folder_cover_pdf.normalize). The two invoice columns need Code.gs version 3;
+the amount is a number shown with its currency ("12 500,00 $"), and a cover
+printed again without an invoice keeps the one already in the line.
 
 Vercel environment variables:
     COVER_SHEET_URL     the Apps Script web app link (…/exec)
@@ -67,6 +70,10 @@ def row(data: Dict, printed: Dict) -> Dict:
         "weight": _number(data.get("weight", "")),
         "goods": printed["goods"],
         "depot": printed["depot"],
+        # Code.gs v3: an empty invoice never erases the one already in the line
+        "invoice_no": printed["invoice_no"],
+        "invoice_amount": float(printed["invoice_value"]) if printed["invoice_value"] is not None else "",
+        "invoice_currency": printed["invoice_currency"],
     }
 
 
@@ -109,19 +116,22 @@ def _refusal(answer: object) -> str:
     return reason[:200]
 
 
-def record(line: Dict) -> Tuple[str, str]:
-    """Send the line. Returns (status, reason):
-    ("added" | "updated", "") on success, ("off", "") when not configured,
-    ("failed", short reason) otherwise."""
+def record(line: Dict) -> Tuple[str, str, int]:
+    """Send the line. Returns (status, reason, script version):
+    ("added" | "updated", "", v) on success, ("off", "", 0) when not
+    configured, ("failed", short reason, 0) otherwise. v is the Code.gs
+    version (1 or 2 = the script in the sheet is older than this site:
+    it writes the line but not the invoice)."""
     url = (os.environ.get("COVER_SHEET_URL") or "").strip()
     if not url:
-        return "off", ""
+        return "off", "", 0
     answer, reason = _send(url, {"secret": (os.environ.get("COVER_SHEET_SECRET") or "").strip(), **line})
     if answer is None:
-        return "failed", reason
+        return "failed", reason, 0
     if not isinstance(answer, dict) or not answer.get("ok"):
-        return "failed", _refusal(answer)
-    return ("updated" if answer.get("action") == "updated" else "added"), ""
+        return "failed", _refusal(answer), 0
+    version = answer.get("v") if isinstance(answer.get("v"), int) else 1
+    return ("updated" if answer.get("action") == "updated" else "added"), "", version
 
 
 # --------------------------------------------------------------------------
@@ -258,3 +268,59 @@ def papers(table: str, entry: Optional[Dict] = None) -> Dict:
         return {**result, "error": _refusal(answer)}
     out, recent = summarize(answer.get("rows") or [])
     return {**result, "added": bool(answer.get("added")), "out": out, "recent": recent}
+
+
+# --------------------------------------------------------------------------
+# Archive copy (Code.gs version 4)
+#
+# The archive lives in the database (archive_db.py); the sheet keeps a copy
+# for reading: the "Box" cell of each folder line ("2027 · Box 12"), its
+# "Folder ID" (links the line to the archive), and a "Boxes" table written
+# again after each change. Same "key" as the papers, so an older script
+# refuses these requests (its answer has no "v" >= 4: the page says the
+# script must be updated) instead of writing them as a client line.
+# --------------------------------------------------------------------------
+
+ARCHIVE_VERSION = 4
+OLD_SCRIPT = "The script in the clients sheet is an old version: replace it with version 4 (steps at the top of cover-sheet/Code.gs)."
+
+
+def _archive_send(payload: Dict) -> Tuple[Optional[Dict], str, str]:
+    """(answer, status, reason) — status: ok | off | old | failed."""
+    url = (os.environ.get("COVER_SHEET_URL") or "").strip()
+    if not url:
+        return None, "off", "COVER_SHEET_URL is not set in Vercel."
+    answer, reason = _send(url, {**payload, "key": (os.environ.get("COVER_SHEET_SECRET") or "").strip()})
+    if answer is None:
+        return None, "failed", reason
+    if not isinstance(answer, dict) or not isinstance(answer.get("v"), int) or answer["v"] < ARCHIVE_VERSION:
+        return None, "old", OLD_SCRIPT
+    if not answer.get("ok"):
+        return None, "failed", _refusal(answer)
+    return answer, "ok", ""
+
+
+def archive_sync(boxes: List[Dict], folders: List[Dict]) -> Dict:
+    """Write the Boxes table again and the Box cell of these folders.
+    Returns {"status", "error", "found", "missing"}."""
+    answer, status, reason = _archive_send({"kind": "archive_sync", "boxes": boxes, "folders": folders})
+    out = {"status": status, "error": reason, "found": 0, "missing": 0}
+    if answer:
+        out["found"] = int(answer.get("found") or 0)
+        out["missing"] = int(answer.get("missing") or 0)
+    return out
+
+
+def clients_rows() -> Tuple[str, str, List[Dict]]:
+    """Every line of the Clients table: (status, reason, rows)."""
+    answer, status, reason = _archive_send({"kind": "clients_list"})
+    rows = answer.get("rows") if answer and isinstance(answer.get("rows"), list) else []
+    return status, reason, rows
+
+
+def set_folder_ids(items: List[Dict]) -> Tuple[str, str, int]:
+    """Write the Folder ID of the lines copied into the archive."""
+    if not items:
+        return "ok", "", 0
+    answer, status, reason = _archive_send({"kind": "set_ids", "ids": items})
+    return status, reason, int(answer.get("done") or 0) if answer else 0

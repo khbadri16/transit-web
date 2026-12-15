@@ -292,6 +292,16 @@ with **Gemini or Claude** (switch in the page; same steps for both, see
   - `frontend/api/index.py` — the FastAPI serverless function
   - `frontend/api/templates/` — the .docx templates
 
+**The function's size.** The whole API is one Vercel function, limited to
+225 MB. Vercel's frontend build now also installs `requirements.txt` into
+`frontend/.vercel_python_packages` (for build scripts). Without
+`"excludeFiles": ".vercel_python_packages/**"` in `vercel.json`, that second
+copy of every package (~155 MB) ends up in the function, and the deploy
+fails with LAMBDA_SIZE_EXCEEDED (it did in December 2026). The function
+gets its packages from its own `_vendor` folder, so the exclusion removes
+nothing it uses. Check the size locally before adding a Python dependency:
+`npx vercel build` (with a `.vercel/project.json`) fails the same way.
+
 ## Quick start (local)
 
 ```bash

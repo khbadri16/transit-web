@@ -2,16 +2,16 @@
 
 Single Vercel project: a React SPA plus a FastAPI Python function (`/api/*`)
 that renders the .docx templates with docxtpl and returns them as one ZIP
-download. Five independent parts: transit documents (Bon de Commande, Lettre
+download. Four independent parts: transit documents (Bon de Commande, Lettre
 d'Engagement ×2, Mise à Quai ×2 per container — selectable via checkboxes,
 with an optional single merged Word file), the DCP declaration (تصريح باستيراد
 المنتوج — generated as a fixed-layout PDF so it renders identically in every
 Word/LibreOffice version), the tariff annex (ملحق التعريفات الجمركية — filled
-by hand or by AI from an invoice image/PDF), the Mandat MSC (autorisation aux
-mandataires — a toggle-gated letter with its own entreprise/transitaire names, and is
-dated on the day it is generated) and the Facture de transit (toggle-gated,
-fully independent, with live TVA 9% / TAUX / TOTAL TTC calculations — always a
-standalone file, never merged).
+by hand or by AI from an invoice image/PDF) and the Facture de transit
+(toggle-gated, fully independent, with live TVA 9% / TAUX / TOTAL TTC
+calculations — always a standalone file, never merged). Between the DCP and
+the Facture, the **MSC** group (Convention MSC + Mandat MSC) has its own
+button — see below.
 
 **Navire, Arrival date, Gros N° and Article N°** (Preparation › Global
 details › Ship arrival) are optional: they are known only once the ship has
@@ -71,6 +71,35 @@ with the BL already searched; CMA CGM and HMM open with the BL copied, and the
 "⚡ Fill BL" bookmark fills and searches it on their page. HMM BLs also have an
 "Arrival notice" button (Noatum's notice page): you type its code, then
 "⚡ Fill BL" searches the BL and sends the arrival date back to the list.
+
+**MSC** (Documents page, between DCP and Facture) makes MSC's two papers for a
+client, with its own button (`POST /api/msc`), never in the big ZIP: switch on
+the **Convention MSC** (« Convention client — dispense de dépôt d'avance sur
+conteneurs », 2 pages), the **Mandat MSC** (autorisation aux mandataires), or
+both. The client is typed once and goes into both papers: one paper gives one
+Word file, both give a ZIP of the two. Both are dated the day they are
+generated (Algerian time) and are valid until 31/12 of the year in "Valable
+jusqu'au" (Convention article 13, Mandat point 5): in December it proposes
+next year, otherwise this year, always editable. The Convention is MSC's own
+paper, `api/templates/CONVENTION MSC.docx` (the empty copy, never modified),
+filled by `frontend/api/convention_msc.py`: Dénomination commerciale and
+Personne morale = the raison sociale, Personne physique and Gérant = the
+gérant, RC / NIF, adresse, ville, code postal, RIB, the Contacts client row
+(personne à contacter — the gérant when empty —, fonction — GERANT when empty
+—, email, tel), CS EN CHARGE (CHAIBI AMINA), CODE AGENCE (05), CODE CLIENT
+(DZA + the code, optional), and on page 2 the client's email in Article 6.
+It stays on 2 pages: printed in Arial Narrow (installed with Office) instead of
+Segoe Condensed, which most PCs lack (Word then shows Tahoma, wider, and the
+signatures went to a 3rd page); long values wrap, then the PV de solde's and
+the CS rows give back their extra height, then the values are printed smaller.
+The header's logo no longer covers the RC / NIF lines, and the cachet table's
+middle line sits exactly on the PV de solde's line. The Mandat MSC is
+`api/templates/MANDAT MSC.docx`; its transitaire (Transit Belarbi Tayeb, RC,
+NIF, agrément, address, email, phone) is prefilled and editable. Values are
+printed in capitals except emails, phones and the transitaire's contact
+details. Saved clients: each client is remembered in the browser only
+(`src/MscClientBook.tsx`, saved / updated on generate, Export / Import) — pick
+one to fill the form.
 
 Under the Generate documents button, **Bulletin Scanner** (switch it on) fills
 the customs' scanner request, `api/templates/BULLETIN SCANNER.docx` (the
@@ -262,6 +291,16 @@ with **Gemini or Claude** (switch in the page; same steps for both, see
 - `frontend/` — Vite + React + TypeScript + Tailwind CSS v4
   - `frontend/api/index.py` — the FastAPI serverless function
   - `frontend/api/templates/` — the .docx templates
+
+**The function's size.** The whole API is one Vercel function, limited to
+225 MB. Vercel's frontend build now also installs `requirements.txt` into
+`frontend/.vercel_python_packages` (for build scripts). Without
+`"excludeFiles": ".vercel_python_packages/**"` in `vercel.json`, that second
+copy of every package (~155 MB) ends up in the function, and the deploy
+fails with LAMBDA_SIZE_EXCEEDED (it did in December 2026). The function
+gets its packages from its own `_vendor` folder, so the exclusion removes
+nothing it uses. Check the size locally before adding a Python dependency:
+`npx vercel build` (with a `.vercel/project.json`) fails the same way.
 
 ## Quick start (local)
 

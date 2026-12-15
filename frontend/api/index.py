@@ -25,6 +25,8 @@ Routes are prefixed with /api because Vercel rewrites /api/* to this file
                            back, in the same Google Sheet (api/cover_sheet.py)
     POST /api/bulletin-scanner -> the Bulletin Scanner, filled (.docx) —
                            api/bulletin_scanner.py
+    POST /api/msc       -> the Convention MSC and / or the Mandat MSC (.docx,
+                           both in a .zip) — api/convention_msc.py
     POST /api/classify-tariff, /api/classify-products -> HS codes with Gemini
                            or Claude (provider field) — api/tariff_core.py
 
@@ -40,7 +42,7 @@ import re
 import unicodedata
 import urllib.parse
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Literal, Optional, Union
 
@@ -63,7 +65,8 @@ TPL_MISE = "MISE A QUAI L.docx"         # rendered once PER container
 TPL_MISE_AKKON = "MISE A QUAI L - AKKON.docx"  # AKKON variant — adds BL number
 # DCP (تصريح باستيراد المنتوج) is generated as a PDF — see api/dcp_pdf.py
 TPL_ANNEXE = "ANNEXE.docx"              # rendered once (if products present)
-TPL_MANDAT = "MANDAT MSC.docx"          # rendered once (autorisation aux mandataires)
+TPL_MANDAT = "MANDAT MSC.docx"          # MSC part — its own button (/api/msc)
+TPL_CONVENTION = "CONVENTION MSC.docx"  # MSC part — MSC's own paper, api/convention_msc.py
 TPL_FACTURE = "FACTURE TRANSIT.docx"    # rendered once (facture de transit)
 TPL_BULLETIN = "BULLETIN SCANNER.docx"  # its own button — api/bulletin_scanner.py
 
@@ -134,26 +137,6 @@ class Produit(BaseModel):
     code: str = ""
 
 
-class Mandat(BaseModel):
-    """Autorisation aux mandataires (MSC). Fully independent from the transit
-    part: the entreprise and transitaire names are typed in the Mandat part."""
-    client_name: str = ""       # Nom de l'entreprise (client)
-    transit_name: str = ""      # Transitaire (mandataire) — printed as typed
-    client_username: str = ""   # personne à contacter, côté entreprise
-    client_email: str = ""
-    client_address: str = ""
-    client_phone: str = ""
-    client_rc: str = ""         # registre de commerce
-    client_nif: str = ""        # numéro d'identification fiscale
-    transit_username: str = ""  # personne à contacter, côté transitaire
-    transit_email: str = ""
-    transit_address: str = ""
-    transit_phone: str = ""
-    transit_rc: str = ""        # registre de commerce
-    transit_nif: str = ""       # numéro d'identification fiscale
-    transit_agrement: str = ""  # agrément N°
-
-
 class FactureLigne(BaseModel):
     """One line of the merchandise table of the FACTURE DE TRANSIT."""
     marque: str = ""
@@ -218,9 +201,7 @@ class GenerateRequest(BaseModel):
     dcp: Dict[str, str] = Field(default_factory=dict)
     # Part 3 — Annexe (ملحق التعريفات الجمركية)
     dcp_produits: List[Produit] = Field(default_factory=list)
-    # Part 4 — Mandat MSC (autorisation aux mandataires)
-    mandat_enabled: bool = False
-    mandat: Mandat = Field(default_factory=Mandat)
+    # (The Mandat MSC has its own button now, with the Convention MSC: /api/msc)
     # Part 5 — Facture de transit (always a standalone file, never merged)
     facture_enabled: bool = False
     facture: Facture = Field(default_factory=Facture)
@@ -377,12 +358,13 @@ def _paper_fit():
     return paper_fit
 
 
-def render_to_bytes(template_name: str, context: dict, blanks=(), growing=None) -> bytes:
+def render_to_bytes(template_name: str, context: dict, blanks=(), growing=None, post=None) -> bytes:
     """Render one template entirely in memory and return the .docx bytes.
     `blanks` (paper_blanks.Blank): values written into the paper's blank
     spaces after rendering. `growing` (paper_fit.GrowingCells): table cells
     whose text grows with the data — the paper is kept on one page around
-    them. The template file itself is never modified."""
+    them. `post`: called with the rendered python-docx Document, last. The
+    template file itself is never modified."""
     tpl_path = TEMPLATE_DIR / template_name
     if not tpl_path.exists():
         raise HTTPException(
@@ -397,6 +379,8 @@ def render_to_bytes(template_name: str, context: dict, blanks=(), growing=None) 
             print(f"{template_name}: no blank found after {missing}")
     if growing is not None:
         _paper_fit().keep_on_one_page(doc.docx, growing)
+    if post is not None:
+        post(doc.docx)
     out = io.BytesIO()
     doc.save(out)
     return out.getvalue()
@@ -762,33 +746,18 @@ def generate(req: GenerateRequest) -> StreamingResponse:
         if p.produit.strip() or p.code.strip()
     ]
     annex_ready = len(produits) > 0
-    # The Mandat carries its own entreprise / transitaire names (typed in the
-    # Mandat part) — nothing from the transit part is needed.
-    mandat_client_name = req.mandat.client_name.strip()
-    mandat_transit_name = req.mandat.transit_name.strip()
-    if force_upper:
-        mandat_client_name = mandat_client_name.upper()
-        mandat_transit_name = mandat_transit_name.upper()
-    mandat_ready = (
-        req.mandat_enabled
-        and bool(mandat_client_name)
-        and bool(mandat_transit_name)
-    )
 
     # The Facture is fully independent — it carries its own client identity.
     facture_ready = (
         req.facture_enabled and bool(req.facture.client_name.strip())
     )
 
-    if not (transit_ready or dcp_ready or annex_ready or mandat_ready
-            or facture_ready):
+    if not (transit_ready or dcp_ready or annex_ready or facture_ready):
         raise HTTPException(
             status_code=400,
             detail="Nothing to generate: complete at least one part — transit "
                    "documents (names + containers), the DCP declaration, the "
-                   "tariff annex, the Mandat MSC (entreprise + transitaire "
-                   "names), or "
-                   "the Facture (client name).",
+                   "tariff annex, or the Facture (client name).",
         )
 
     # --- Render everything into an in-memory ZIP ---------------------------
@@ -939,35 +908,6 @@ def generate(req: GenerateRequest) -> StreamingResponse:
                     render_to_bytes(TPL_ANNEXE, {"produits": produits}),
                 )
 
-            # PART 4 — Mandat MSC (autorisation aux mandataires).
-            # The entreprise / transitaire names are the Mandat's own fields
-            # (uppercased when the toggle is on); the contact details are kept
-            # exactly as typed — uppercasing an e-mail address would be wrong.
-            # The letter is dated on the day it is generated.
-            if mandat_ready:
-                m = req.mandat
-                zf.writestr(
-                    "MANDAT_MSC_GENERATED.docx",
-                    render_to_bytes(TPL_MANDAT, {
-                        "date": datetime.now().strftime("%d/%m/%Y"),
-                        "client_name": mandat_client_name,
-                        "client_username": m.client_username.strip(),
-                        "client_email": m.client_email.strip(),
-                        "client_address": m.client_address.strip(),
-                        "client_phone": m.client_phone.strip(),
-                        "client_rc": m.client_rc.strip(),
-                        "client_nif": m.client_nif.strip(),
-                        "transit_name": mandat_transit_name,
-                        "transit_username": m.transit_username.strip(),
-                        "transit_email": m.transit_email.strip(),
-                        "transit_address": m.transit_address.strip(),
-                        "transit_phone": m.transit_phone.strip(),
-                        "transit_rc": m.transit_rc.strip(),
-                        "transit_nif": m.transit_nif.strip(),
-                        "transit_agrement": m.transit_agrement.strip(),
-                    }),
-                )
-
             # PART 5 — Facture de transit. Standalone by design: it has its own
             # transit/client identity and never joins the merged Word file.
             if facture_ready:
@@ -1080,6 +1020,190 @@ def bulletin_scanner(req: BulletinScannerIn) -> StreamingResponse:
         io.BytesIO(data),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         headers={"Content-Disposition": f'attachment; filename="{name}.docx"'},
+    )
+
+
+# --------------------------------------------------------------------------
+# MSC — the Convention client (dispense de dépôt d'avance, MSC's own paper,
+# api/convention_msc.py) and the Mandat MSC (autorisation aux mandataires):
+# their own form and button. The client is typed once for both papers. One
+# paper -> one .docx; both -> a .zip of the two.
+# --------------------------------------------------------------------------
+
+DZ = timezone(timedelta(hours=1))   # Africa/Algiers, no daylight saving: the papers' date
+
+
+def _cm():
+    try:
+        from api import convention_msc
+    except ImportError:  # loaded outside the package context
+        import sys
+        if str(BASE_DIR) not in sys.path:
+            sys.path.append(str(BASE_DIR))
+        import convention_msc
+    return convention_msc
+
+
+class MscClient(BaseModel):
+    """The client (entreprise), typed once: printed in both papers."""
+    raison_sociale: str = ""
+    rc: str = ""
+    nif: str = ""
+    adresse: str = ""
+    contact: str = ""        # personne à contacter — the gérant when empty
+    telephone: str = ""
+    email: str = ""          # printed as typed (never uppercased)
+
+
+class MscConvention(BaseModel):
+    """What only the Convention prints."""
+    gerant: str = ""         # Personne physique + Gérant
+    fonction: str = ""       # the contact's — GERANT when empty
+    ville: str = ""
+    code_postal: str = ""
+    rib: str = ""
+    cs: str = ""             # CS en charge (the page has CHAIBI AMINA)
+    code_agence: str = ""    # (the page has 05)
+    code_client: str = ""    # printed after "DZA"
+
+
+class MscTransitaire(BaseModel):
+    """The mandataire of the Mandat MSC; printed as typed, its name in capitals."""
+    name: str = ""
+    username: str = ""       # personne à contacter
+    email: str = ""
+    address: str = ""
+    phone: str = ""
+    rc: str = ""
+    nif: str = ""
+    agrement: str = ""
+
+
+class MscRequest(BaseModel):
+    convention_enabled: bool = True
+    mandat_enabled: bool = True
+    validity_year: int = 0   # "31/12/<year>" in both papers; 0 = default_validity_year()
+    client: MscClient = Field(default_factory=MscClient)
+    convention: MscConvention = Field(default_factory=MscConvention)
+    transitaire: MscTransitaire = Field(default_factory=MscTransitaire)
+
+
+def default_validity_year(now: Optional[datetime] = None) -> int:
+    """The papers are signed for the year to come: in December, next year."""
+    now = now or datetime.now(DZ)
+    return now.year + 1 if now.month == 12 else now.year
+
+
+_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+
+def _msc_bad(detail: str):
+    raise HTTPException(status_code=400, detail=detail)
+
+
+@app.post("/api/msc")
+def msc(req: MscRequest) -> StreamingResponse:
+    """The Convention MSC and / or the Mandat MSC, dated the day they are
+    generated (Algerian time), valid until 31/12/<validity_year>."""
+    c, conv, tr = req.client, req.convention, req.transitaire
+    raison = c.raison_sociale.strip().upper()
+    email = c.email.strip()
+    gerant = conv.gerant.strip().upper()
+    if not (req.convention_enabled or req.mandat_enabled):
+        _msc_bad("Switch on the Convention MSC, the Mandat MSC or both.")
+    if not raison:
+        _msc_bad("Type the client's Raison sociale.")
+    if req.convention_enabled and not gerant:
+        _msc_bad("Convention MSC: type the Gérant.")
+    if req.convention_enabled and not email:
+        _msc_bad("Convention MSC: type the client's email (Contacts client and Article 6).")
+    if email and not _EMAIL.fullmatch(email):
+        _msc_bad(f'"{email}" is not an email address.')
+    if req.mandat_enabled and not tr.name.strip():
+        _msc_bad("Mandat MSC: type the Transitaire's name.")
+    year = req.validity_year or default_validity_year()
+    if not 2000 <= year <= 2100:
+        _msc_bad(f"{year} is not a year the papers can be valid until.")
+
+    today = datetime.now(DZ).strftime("%d/%m/%Y")
+    contact = (c.contact.strip() or conv.gerant.strip()).upper()
+    rc = c.rc.strip().upper()
+    nif = c.nif.strip()
+    address = c.adresse.strip().upper()
+    phone = c.telephone.strip()
+    cm = _cm()
+    files = []   # (file name, bytes)
+    name = _ascii_name(raison) or "CLIENT"
+    try:
+        if req.convention_enabled:
+            code_client = re.sub(r"^\s*DZA\s*", "", conv.code_client.strip(), flags=re.I).upper()
+            values = cm.ConventionValues(
+                cs=conv.cs.strip().upper(),
+                date=today,
+                code_client=code_client,
+                code_agence=conv.code_agence.strip().upper(),
+                raison_sociale=raison,
+                gerant=gerant,
+                rc_nif=" / ".join(x for x in (rc, nif) if x),
+                adresse=address,
+                ville=conv.ville.strip().upper(),
+                code_postal=conv.code_postal.strip(),
+                rib=conv.rib.strip(),
+                destinataire=contact,
+                fonction=(conv.fonction.strip() or "GERANT").upper(),
+                email=email,
+                tel=phone,
+                year=year,
+            )
+            report = {}
+            data = cm.build_convention(TEMPLATE_DIR / TPL_CONVENTION, values, report)
+            if report.get("rows") or report.get("value_pt") != 10.0 or not report.get("fits", True):
+                print(f"Convention MSC page 1 fit: {report}")
+            files.append((f"CONVENTION_MSC_{name}.docx", data))
+        if req.mandat_enabled:
+            def year_of_mandat(document):
+                if cm.validity_year(document.element.body, cm.MANDAT_YEAR, year) != 1:
+                    raise ValueError("MANDAT MSC.docx: « cessera le 31/12/<year> » not found once")
+            data = render_to_bytes(TPL_MANDAT, {
+                "date": today,
+                "client_name": raison,
+                "client_username": contact,
+                "client_email": email,
+                "client_address": address,
+                "client_phone": phone,
+                "client_rc": rc,
+                "client_nif": nif,
+                "transit_name": tr.name.strip().upper(),
+                "transit_username": tr.username.strip(),
+                "transit_email": tr.email.strip(),
+                "transit_address": tr.address.strip(),
+                "transit_phone": tr.phone.strip(),
+                "transit_rc": tr.rc.strip(),
+                "transit_nif": tr.nif.strip(),
+                "transit_agrement": tr.agrement.strip(),
+            }, post=year_of_mandat)
+            files.append((f"MANDAT_MSC_{name}.docx", data))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"MSC generation failed: {exc}") from exc
+
+    if len(files) == 1:
+        file_name, data = files[0]
+        return StreamingResponse(
+            io.BytesIO(data),
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": f'attachment; filename="{file_name}"'},
+        )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for file_name, data in files:
+            zf.writestr(file_name, data)
+    buffer.seek(0)
+    return StreamingResponse(
+        buffer,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="MSC_{name}.zip"'},
     )
 
 

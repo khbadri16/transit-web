@@ -5,6 +5,7 @@
   "functions": {
     "api/index.py": {
       "includeFiles": "api/**",
+      "excludeFiles": ".vercel_python_packages/**",
       "maxDuration": 300
     }
   }

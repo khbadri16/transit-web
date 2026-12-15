@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { ArabicKeyboard } from "./ArabicKeyboard";
 import BulletinScanner from "./BulletinScanner";
 import { DcpClientBook, rememberDcpClient } from "./DcpClientBook";
+import MscSection from "./MscSection";
 import FolderCover from "./FolderCover";
 import PaperTracker from "./PaperTracker";
 import { SIZE_ACTIVE, SIZE_STYLES, marqueFor, type Size } from "./containerSizes";
@@ -75,9 +76,6 @@ type GeneratePayload = {
   dcp_enabled: boolean;
   dcp: Record<string, string>;
   dcp_produits: { produit: string; code: string }[];
-  /* Mandat MSC — has its own entreprise / transitaire names (mandat.client_name / mandat.transit_name) */
-  mandat_enabled: boolean;
-  mandat: MandatFields;
   /* Facture de transit — completely independent from everything above */
   facture_enabled: boolean;
   facture: FacturePayload;
@@ -146,27 +144,6 @@ type FactureFields = {
 /** What is POSTed for the facture (ids dropped, rows keyed like the backend). */
 type FacturePayload = Omit<FactureFields, "extras"> & {
   extras: { libelle: string; debours: string; produit: string; observation: string }[];
-};
-
-/** Contact block of the Mandat MSC letter (both columns of its table). */
-type MandatFields = {
-  /** Nom de l'entreprise — typed here, independent from Global details. */
-  client_name: string;
-  /** Transitaire (mandataire) — typed here, printed exactly as written. */
-  transit_name: string;
-  client_username: string;
-  client_email: string;
-  client_address: string;
-  client_phone: string;
-  client_rc: string;
-  client_nif: string;
-  transit_username: string;
-  transit_email: string;
-  transit_address: string;
-  transit_phone: string;
-  transit_rc: string;
-  transit_nif: string;
-  transit_agrement: string;
 };
 
 type HistoryEntry = {
@@ -450,45 +427,6 @@ const COMPANY_COLORS: Record<string, string> = {
   ARKAS: "#a78bfa",
 };
 
-/* --------------------------------------------------------------------------
- * Mandat MSC (autorisation aux mandataires)
- * ------------------------------------------------------------------------ */
-
-/** The transitaire side rarely changes — prefilled, still editable. */
-const initialMandat: MandatFields = {
-  client_name: "",
-  transit_name: "",
-  client_username: "",
-  client_email: "",
-  client_address: "",
-  client_phone: "",
-  client_rc: "",
-  client_nif: "",
-  transit_username: "Belarbi Tayeb",
-  transit_email: "transittayeb@gmail.com",
-  transit_address: "N 14 RUE MUSTAPHA ADJEKIM SKIKDA",
-  transit_phone: "+213 675714539",
-  transit_rc: "23/01-0073687 A 01",
-  transit_nif: "15021010095418000000",
-  transit_agrement: "20133",
-};
-
-const MANDAT_ROWS: {
-  label: string;
-  client: keyof MandatFields | null;
-  transit: keyof MandatFields;
-  type?: "email" | "tel";
-  placeholder?: string;
-}[] = [
-  { label: "Personne à contacter", client: "client_username", transit: "transit_username", placeholder: "e.g. M. Benali" },
-  { label: "RC", client: "client_rc", transit: "transit_rc", placeholder: "e.g. 23/01-XXXXXXX X XX" },
-  { label: "NIF", client: "client_nif", transit: "transit_nif", placeholder: "e.g. 150XXXXXXXXXXXXXXXX" },
-  { label: "Agrément N°", client: null, transit: "transit_agrement", placeholder: "e.g. 20133" },
-  { label: "Email", client: "client_email", transit: "transit_email", type: "email", placeholder: "e.g. contact@societe.dz" },
-  { label: "Adresse postale", client: "client_address", transit: "transit_address", placeholder: "e.g. 12 Rue X, Alger" },
-  { label: "Téléphone", client: "client_phone", transit: "transit_phone", type: "tel", placeholder: "e.g. +213 21 00 00 00" },
-];
-
 /* ---- Facture defaults + money helpers ------------------------------------ */
 
 const emptyFactureRow = (): FactureRow => ({
@@ -601,8 +539,6 @@ type FormState = {
   dcp_enabled: boolean;
   dcp: Record<string, string>;
   dcp_produits: DcpProduit[];
-  mandat_enabled: boolean;
-  mandat: MandatFields;
   facture_enabled: boolean;
   facture: FactureFields;
 };
@@ -629,8 +565,6 @@ const initialForm: FormState = {
   dcp_enabled: false,
   dcp: { ...initialDcp },
   dcp_produits: [],
-  mandat_enabled: false,
-  mandat: { ...initialMandat },
   facture_enabled: false,
   facture: initialFacture(),
 };
@@ -639,7 +573,6 @@ function App() {
   const [form, setForm] = useState<FormState>({
     ...initialForm,
     dcp: { ...initialDcp },
-    mandat: { ...initialMandat },
     facture: initialFacture(),
   });
   const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
@@ -787,14 +720,8 @@ function App() {
 
   const factureReady =
     form.facture_enabled && form.facture.client_name.trim() !== "";
-  /* The Mandat is independent: it has its own entreprise + transitaire
-     names (typed in the Mandat part), so it needs nothing from Global details. */
-  const mandatReady =
-    form.mandat_enabled &&
-    form.mandat.client_name.trim() !== "" &&
-    form.mandat.transit_name.trim() !== "";
   const canGenerate =
-    transitReady || dcpReady || annexReady || mandatReady || factureReady;
+    transitReady || dcpReady || annexReady || factureReady;
   const docCount =
     (transitReady
       ? (form.doc_mise ? counts.total : 0) +
@@ -804,7 +731,6 @@ function App() {
       : 0) +
     (dcpReady ? 1 : 0) +
     (annexReady ? 1 : 0) +
-    (mandatReady ? 1 : 0) +
     (factureReady ? 1 : 0);
 
   /** Report a bug by email, subject already written.
@@ -865,12 +791,6 @@ function App() {
 
   const updateDcp = (key: string, value: string) => {
     setForm((prev) => ({ ...prev, dcp: { ...prev.dcp, [key]: value } }));
-  };
-
-  /* --- Mandat MSC handlers ------------------------------------------------ */
-
-  const updateMandat = (key: keyof MandatFields, value: string) => {
-    setForm((prev) => ({ ...prev, mandat: { ...prev.mandat, [key]: value } }));
   };
 
   /* --- Facture de transit ------------------------------------------------- */
@@ -1285,7 +1205,6 @@ function App() {
       ...initialForm,
       dcp: { ...initialDcp },
       dcp_produits: [],
-      mandat: { ...initialMandat },
       facture: initialFacture(),
     });
     setError(null);
@@ -1350,18 +1269,6 @@ function App() {
         produit: pr.produit ?? "",
         code: pr.code ?? "",
       })),
-      mandat_enabled: p.mandat_enabled ?? false,
-      mandat: {
-        ...initialMandat,
-        ...(p.mandat ?? {}),
-        // entries saved before the Mandat had its own names reused Global details
-        client_name: p.mandat?.client_name ?? p.client_name ?? "",
-        transit_name:
-          p.mandat?.transit_name ??
-          (p.transit_name?.trim()
-            ? `TRANSIT ${p.transit_name.trim().replace(/^\s*transit[\s:,-]+/i, "")}`
-            : ""),
-      },
       facture_enabled: p.facture_enabled ?? false,
       facture: restoreFacture(p.facture),
     });
@@ -1419,8 +1326,6 @@ function App() {
         produit: p.produit,
         code: p.code,
       })),
-      mandat_enabled: form.mandat_enabled,
-      mandat: { ...form.mandat },
       facture_enabled: form.facture_enabled,
       facture: {
         ...form.facture,
@@ -2421,123 +2326,8 @@ function App() {
                 </div>
               </fieldset>
 
-              {/* ── Mandat ──────────────────────────────────────────────── */}
-              <fieldset className="group-box">
-                <legend className="group-title">Mandat</legend>
-                <div className="group-body">
-              {/* Mandat MSC — autorisation aux mandataires */}
-              <section className="card">
-                <label className="flex items-center gap-3 cursor-pointer select-none">
-                  <span className="relative shrink-0">
-                    <input
-                      type="checkbox"
-                      name="mandat_enabled"
-                      checked={form.mandat_enabled}
-                      onChange={handleInputChange}
-                      className="peer sr-only"
-                    />
-                    <span className="block w-10 h-6 rounded-full bg-slate-700 peer-checked:bg-indigo-500 transition-colors" />
-                    <span className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform peer-checked:translate-x-4" />
-                  </span>
-                  <span className="flex items-center gap-2.5">
-                    <ScrollText size={18} className="text-indigo-400 shrink-0" />
-                    <span>
-                      <span className="block text-base font-bold text-white">
-                        Mandat MSC
-                      </span>
-                      <span className="block text-xs text-slate-400 mt-0.5">
-                        Autorisation aux mandataires — lettre datée du jour
-                      </span>
-                    </span>
-                  </span>
-                </label>
-
-                {form.mandat_enabled && (
-                  <div className="mt-6">
-                    {!mandatReady && (
-                      <p className="mb-4 flex items-start gap-2 text-xs text-amber-300/90 p-3 rounded-lg bg-amber-400/10 border border-amber-400/30">
-                        <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-                        <span>
-                          Fill the <strong>Nom</strong> of the entreprise (client) and
-                          of the transitaire (mandataire) below.
-                        </span>
-                      </p>
-                    )}
-
-                    {/* Column headers mirroring the letter's contact table */}
-                    <div className="hidden sm:grid grid-cols-[9rem_1fr_1fr] gap-3 mb-2 px-1">
-                      <span />
-                      <span className="text-[11px] font-bold uppercase tracking-wide text-indigo-300">
-                        Entreprise (client)
-                      </span>
-                      <span className="text-[11px] font-bold uppercase tracking-wide text-indigo-300">
-                        Transitaire (mandataire)
-                      </span>
-                    </div>
-
-                    {/* Names — free text, independent from Global details */}
-                    <div className="grid grid-cols-1 sm:grid-cols-[9rem_1fr_1fr] gap-3 items-center mb-3">
-                      <span className="text-xs font-medium text-slate-400 sm:text-right sm:pr-1">
-                        Nom <span className="text-indigo-400">*</span>
-                      </span>
-                      <input
-                        className="input"
-                        value={form.mandat.client_name}
-                        onChange={(e) => updateMandat("client_name", e.target.value)}
-                        placeholder="e.g. SARL ACME IMPORT"
-                        style={upper}
-                        aria-label="Nom de l'entreprise (client)"
-                      />
-                      <input
-                        className="input"
-                        value={form.mandat.transit_name}
-                        onChange={(e) => updateMandat("transit_name", e.target.value)}
-                        placeholder="e.g. TRANSIT ALPHA"
-                        style={upper}
-                        aria-label="Nom du transitaire (mandataire)"
-                      />
-                    </div>
-
-                    {MANDAT_ROWS.map((row) => (
-                      <div
-                        key={row.label}
-                        className="grid grid-cols-1 sm:grid-cols-[9rem_1fr_1fr] gap-3 items-center mb-3"
-                      >
-                        <span className="text-xs font-medium text-slate-400 sm:text-right sm:pr-1">
-                          {row.label}
-                        </span>
-                        {row.client ? (
-                          <input
-                            className="input"
-                            type={row.type ?? "text"}
-                            value={form.mandat[row.client]}
-                            onChange={(e) => updateMandat(row.client!, e.target.value)}
-                            placeholder={row.placeholder}
-                            aria-label={`${row.label} — entreprise`}
-                          />
-                        ) : (
-                          <span className="input opacity-30 cursor-not-allowed bg-slate-800/50" aria-hidden />
-                        )}
-                        <input
-                          className="input"
-                          type={row.type ?? "text"}
-                          value={form.mandat[row.transit]}
-                          onChange={(e) => updateMandat(row.transit, e.target.value)}
-                          placeholder={row.placeholder}
-                          aria-label={`${row.label} — transitaire`}
-                        />
-                      </div>
-                    ))}
-
-                    <p className="mt-4 text-xs text-slate-500">
-                      Blank fields are simply left empty in the letter. The DPO address
-                      in §6 uses the entreprise email.
-                    </p>
-                  </div>
-                )}
-              </section>
-                </div>
-              </fieldset>
+              {/* ── MSC: Convention MSC + Mandat MSC (own button) ───────── */}
+              <MscSection />
 
               {/* ── Facture ─────────────────────────────────────────────── */}
               <fieldset className="group-box">
@@ -2906,8 +2696,8 @@ function App() {
                 <p className="text-xs text-slate-500 mb-3">
                   Every part is optional — complete any one of them to generate: transit
                   documents (names + shipping company + containers + at least one
-                  document type), the DCP declaration, the tariff annex, the
-                  Mandat MSC (its entreprise + transitaire names), or the Facture (client name).
+                  document type), the DCP declaration, the tariff annex, or the Facture
+                  (client name). The MSC papers have their own button, in the MSC group.
                 </p>
               ) : (
                 <p className="text-xs text-slate-400 mb-3 flex flex-wrap items-center gap-x-1.5 gap-y-1">
@@ -2937,7 +2727,6 @@ function App() {
                   {annexReady && (
                     <span className="doc-pill">1 × ملحق التعريفات الجمركية</span>
                   )}
-                  {mandatReady && <span className="doc-pill">1 × Mandat MSC</span>}
                   {factureReady && (
                     <span className="doc-pill">1 × Facture de transit</span>
                   )}
@@ -3104,9 +2893,6 @@ function App() {
                             <span className="doc-pill !text-[10px]">
                               ملحق ({entry.payload.dcp_produits.length})
                             </span>
-                          )}
-                          {entry.payload.mandat_enabled && (
-                            <span className="doc-pill !text-[10px]">Mandat</span>
                           )}
                           {entry.payload.facture_enabled && (
                             <span className="doc-pill !text-[10px]">Facture</span>
